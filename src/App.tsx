@@ -19,11 +19,12 @@ import { Users } from './pages/Users';
 import { Sellers } from './pages/Sellers';
 import { Settings } from './pages/Settings';
 import { Login } from './pages/Login';
+import { MasterPanel } from './pages/MasterPanel';
 
 import { ShieldAlert, ArrowLeft } from 'lucide-react';
 
 const AppContent: React.FC = () => {
-  const { canAccess, currentUser, isLoggedIn } = useAuth();
+  const { canAccess, currentUser, isLoggedIn, isMasterLoggedIn } = useAuth();
   const [activeTab, setActiveTab] = useState<string>(() => (currentUser.role === 'SELLER' || currentUser.role === 'CASHIER' ? 'pos' : 'dashboard'));
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -108,6 +109,7 @@ const AppContent: React.FC = () => {
     }
   };
 
+  if (isMasterLoggedIn) return <MasterPanel />;
   if (!isLoggedIn) return <Login />;
 
   return (

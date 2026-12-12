@@ -15,12 +15,13 @@ import { db } from '../services/db';
 import { User, UserRole } from '../types';
 
 export const Users: React.FC = () => {
-  const { currentUser, switchUser } = useAuth();
+  const { currentUser } = useAuth();
   const [users, setUsers] = useState<User[]>(() => db.getUsers());
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
 
+  const [password, setPassword] = useState('');
   const [formData, setFormData] = useState<Partial<User>>({
     name: '',
     username: '',
@@ -35,6 +36,7 @@ export const Users: React.FC = () => {
 
   const handleOpenCreate = () => {
     setEditingUser(null);
+    setPassword('');
     setFormData({
       name: '',
       username: '',
@@ -47,6 +49,7 @@ export const Users: React.FC = () => {
 
   const handleOpenEdit = (user: User) => {
     setEditingUser(user);
+    setPassword('');
     setFormData({ ...user });
     setIsModalOpen(true);
   };
@@ -67,6 +70,10 @@ export const Users: React.FC = () => {
     };
 
     db.saveUser(toSave);
+    if (password.trim()) {
+      const res = db.setUserPassword(id, password.trim());
+      if (!res.success) { alert(res.error || 'Não foi possível definir a senha.'); return; }
+    }
     refreshList();
     setIsModalOpen(false);
   };
@@ -121,23 +128,6 @@ export const Users: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center space-x-2 text-xs">
-          <span className="text-stone-400">Alternar sessão:</span>
-          {users.map((u) => (
-            <button
-              key={u.id}
-              onClick={() => switchUser(u.id)}
-              disabled={u.id === currentUser.id}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                u.id === currentUser.id
-                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold'
-                  : 'bg-stone-800 hover:bg-stone-700 text-stone-300 border border-stone-700/50'
-              }`}
-            >
-              {u.name.split(' ')[0]} ({u.role.slice(0, 3)})
-            </button>
-          ))}
-        </div>
       </div>
 
       {/* Users Table */}
@@ -273,6 +263,22 @@ export const Users: React.FC = () => {
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                   className="w-full px-3 py-2 bg-stone-50/60 border border-stone-200/80 rounded-xl focus:outline-none focus:ring-1 focus:ring-amber-500"
                 />
+              </div>
+
+              <div>
+                <label className="block font-medium text-stone-700 mb-1">
+                  Senha de Acesso {editingUser ? '(deixe em branco para manter)' : '*'}
+                </label>
+                <input
+                  type="password"
+                  required={!editingUser}
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Mínimo 6 caracteres"
+                  className="w-full px-3 py-2 bg-stone-50/60 border border-stone-200/80 rounded-xl focus:outline-none focus:ring-1 focus:ring-amber-500"
+                />
+                <p className="text-[11px] text-stone-400 mt-1">O usuário entra com o e-mail acima e esta senha.</p>
               </div>
 
               <div>

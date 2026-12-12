@@ -1,37 +1,146 @@
-import React, { useState } from 'react';
-import { Lock, Mail, Eye, EyeOff, Footprints, Sparkles, ArrowRight } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Lock, Mail, Eye, EyeOff, Footprints, Sparkles, ArrowRight, ArrowLeft, Store, ShieldCheck, KeyRound, UserPlus, Phone, User as UserIcon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { db } from '../services/db';
-import { User } from '../types';
+import { api } from '../services/api';
+
+type Mode = 'login' | 'cadastro' | 'master' | 'recuperar' | 'redefinir';
+
+const MASTER_EMAIL = 'rogerionegocios682@gmail.com';
+
+const inputCls = 'w-full rounded-xl border border-stone-300 bg-white py-3 pl-10 pr-3 text-base outline-none focus:border-[#8a4b2a] focus:ring-2 focus:ring-[#8a4b2a]/20 disabled:bg-stone-100';
+const labelCls = 'block text-sm font-medium';
 
 export const Login: React.FC = () => {
-  const { login, setupPassword, users, sellers } = useAuth();
-  const settings = db.getSettings();
+  const { login, register, requestRecovery, resetPassword, masterLogin, setupMaster } = useAuth();
+  const [mode, setMode] = useState<Mode>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [show, setShow] = useState(false);
   const [error, setError] = useState('');
-  const [setupUser, setSetupUser] = useState<User | null>(null);
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [backendArquivo, setBackendArquivo] = useState(false);
+  const [masterDefinido, setMasterDefinido] = useState<boolean | null>(null);
 
-  const accesses = [
-    ...users.filter((u) => u.active).map((u) => ({ name: u.name.split(' (')[0], email: u.email, role: u.role === 'ADMIN' ? 'Administrador' : u.role === 'MANAGER' ? 'Gerente' : 'Caixa' })),
-    ...sellers.filter((s) => s.active).map((s) => ({ name: s.name, email: s.email, role: 'Vendedor' })),
-  ];
+  // Cadastro de loja
+  const [nomeLoja, setNomeLoja] = useState('');
+  const [adminNome, setAdminNome] = useState('');
+  const [telefone, setTelefone] = useState('');
 
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
+  // Recuperação
+  const [codigo, setCodigo] = useState('');
+
+  useEffect(() => {
+    api.health()
+      .then((h) => setBackendArquivo(h.backend !== 'firestore'))
+      .catch(() => setBackendArquivo(false));
+  }, []);
+
+  useEffect(() => {
+    if (mode === 'master' && masterDefinido === null) {
+      api.masterStatus()
+        .then((s) => setMasterDefinido(s.definido))
+        .catch(() => setMasterDefinido(true));
+    }
+  }, [mode, masterDefinido]);
+
+  const go = (next: Mode) => {
+    setMode(next);
     setError('');
-    if (setupUser) {
+    setNotice('');
+    setPassword('');
+    setConfirm('');
+  };
+
+  const run = async (fn: () => Promise<void>) => {
+    setError('');
+    setBusy(true);
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Erro inesperado. Tente de novo.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    void run(async () => { await login(email, password); });
+  };
+
+  const submitCadastro = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (password.length < 6) return setError('A senha deve ter pelo menos 6 caracteres.');
+    if (password !== confirm) return setError('As senhas não conferem. Digite a mesma senha nos dois campos.');
+    void run(async () => {
+      const message = await register({ nomeLoja, adminNome, email, telefone, senha: password });
+      go('login');
+      setNotice(message);
+    });
+  };
+
+  const submitMaster = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (masterDefinido === false) {
       if (password.length < 6) return setError('A senha deve ter pelo menos 6 caracteres.');
       if (password !== confirm) return setError('As senhas não conferem. Digite a mesma senha nos dois campos.');
-      const res = setupPassword(setupUser, password);
-      if (!res.success) setError(res.error || 'Não foi possível definir a senha.');
+      void run(async () => { await setupMaster(password); });
       return;
     }
-    const res = login(email, password);
-    if (res.status === 'invalid') setError('E-mail ou senha incorretos. Confira e tente de novo.');
-    if (res.status === 'setup' && res.user) { setSetupUser(res.user); setPassword(''); }
+    void run(async () => { await masterLogin(password); });
+  };
+
+  const submitRecuperar = (e: React.FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      const message = await requestRecovery(email);
+      go('redefinir');
+      setNotice(message);
+    });
+  };
+
+  const submitRedefinir = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (password.length < 6) return setError('A nova senha deve ter pelo menos 6 caracteres.');
+    if (password !== confirm) return setError('As senhas não conferem. Digite a mesma senha nos dois campos.');
+    void run(async () => {
+      const message = await resetPassword(email, codigo, password);
+      go('login');
+      setNotice(message);
+    });
+  };
+
+  const passwordField = (label: string, value: string, onChange: (v: string) => void, autoComplete: string) => (
+    <label className={`${labelCls} mt-4`}>{label}
+      <span className="relative mt-1.5 block">
+        <Lock className="absolute left-3 top-3.5 h-4 w-4 text-stone-400" />
+        <input value={value} onChange={(e) => onChange(e.target.value)} type={show ? 'text' : 'password'} required autoComplete={autoComplete}
+          placeholder="Sua senha" className={`${inputCls} pr-11`} />
+        <button type="button" onClick={() => setShow(!show)} className="absolute right-2 top-2.5 rounded-lg p-1.5 text-stone-500" aria-label="Mostrar senha">
+          {show ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+        </button>
+      </span>
+    </label>
+  );
+
+  const emailField = (disabled = false) => (
+    <label className={`${labelCls} mt-6`}>E-mail
+      <span className="relative mt-1.5 block">
+        <Mail className="absolute left-3 top-3.5 h-4 w-4 text-stone-400" />
+        <input value={email} disabled={disabled} onChange={(e) => setEmail(e.target.value)} type="email" required autoComplete="username"
+          placeholder="voce@loja.com.br" className={inputCls} />
+      </span>
+    </label>
+  );
+
+  const titles: Record<Mode, { title: string; subtitle: string }> = {
+    login: { title: 'Elegance Perfumaria & Calçados', subtitle: 'Entre para abrir o caixa e vender' },
+    cadastro: { title: 'Novo cadastro', subtitle: 'Cadastre sua loja para usar o PDV' },
+    master: { title: 'Acesso Master', subtitle: 'Administração das lojas cadastradas' },
+    recuperar: { title: 'Esqueci minha senha', subtitle: 'Geramos um código de recuperação para você' },
+    redefinir: { title: 'Redefinir senha', subtitle: 'Digite o código que o administrador te passou' },
   };
 
   return (
@@ -51,69 +160,148 @@ export const Login: React.FC = () => {
       </section>
 
       <section className="flex items-center justify-center px-4 py-10 sm:px-8">
-        <form onSubmit={submit} className="w-full max-w-md rounded-[28px] border border-[#e7d8c6] bg-[#fffaf3] p-6 shadow-[0_24px_60px_rgba(93,58,35,0.16)] sm:p-8">
+        <div className="w-full max-w-md rounded-[28px] border border-[#e7d8c6] bg-[#fffaf3] p-6 shadow-[0_24px_60px_rgba(93,58,35,0.16)] sm:p-8">
           <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#8a4b2a] text-white"><Sparkles className="h-6 w-6" /></div>
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#8a4b2a] text-white">
+              {mode === 'master' ? <ShieldCheck className="h-6 w-6" /> : <Sparkles className="h-6 w-6" />}
+            </div>
             <div>
-              <h2 className="font-serif text-2xl leading-tight">{settings.storeName}</h2>
-              <p className="text-sm text-stone-500">Entre para abrir o caixa e vender</p>
+              <h2 className="font-serif text-2xl leading-tight">{titles[mode].title}</h2>
+              <p className="text-sm text-stone-500">{titles[mode].subtitle}</p>
             </div>
           </div>
 
-          {setupUser ? (
-            <div className="mt-6 rounded-2xl bg-amber-50 border border-amber-200 p-4 text-sm text-amber-900">
-              <strong>Primeiro acesso de {setupUser.name.split(' (')[0]}.</strong><br />
-              Crie sua senha agora. Ela fica guardada neste aparelho e será pedida nos próximos acessos.
-            </div>
-          ) : (
-            <div className="mt-6">
-              <p className="text-xs font-semibold uppercase tracking-wider text-stone-500 mb-2">Quem está entrando?</p>
-              <div className="flex flex-wrap gap-2">
-                {accesses.map((a) => (
-                  <button key={a.email} type="button" onClick={() => setEmail(a.email)}
-                    className={`rounded-full border px-3 py-1.5 text-xs font-medium ${email === a.email ? 'border-[#8a4b2a] bg-[#8a4b2a] text-white' : 'border-stone-300 bg-white text-stone-700'}`}>
-                    {a.name} · {a.role}
-                  </button>
-                ))}
+          {backendArquivo && (
+            <p className="mt-5 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2.5 text-sm text-amber-900">
+              Banco compartilhado ainda não configurado neste ambiente. Cadastros feitos aqui podem não ficar salvos entre aparelhos.
+            </p>
+          )}
+          {notice && <p className="mt-5 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2.5 text-sm text-emerald-800">{notice}</p>}
+          {error && <p className="mt-5 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2.5 text-sm text-rose-700">{error}</p>}
+
+          {mode === 'login' && (
+            <form onSubmit={submitLogin}>
+              {emailField()}
+              {passwordField('Senha', password, setPassword, 'current-password')}
+              <div className="mt-3 text-right">
+                <button type="button" onClick={() => go('recuperar')} className="text-sm font-medium text-[#8a4b2a] hover:underline">
+                  Esqueci minha senha
+                </button>
               </div>
-            </div>
-          )}
-
-          <label className="mt-6 block text-sm font-medium">E-mail
-            <span className="relative mt-1.5 block">
-              <Mail className="absolute left-3 top-3.5 h-4 w-4 text-stone-400" />
-              <input value={setupUser ? setupUser.email : email} disabled={!!setupUser} onChange={(e) => setEmail(e.target.value)} type="email" required autoComplete="username"
-                placeholder="voce@loja.com.br" className="w-full rounded-xl border border-stone-300 bg-white py-3 pl-10 pr-3 text-base outline-none focus:border-[#8a4b2a] focus:ring-2 focus:ring-[#8a4b2a]/20 disabled:bg-stone-100" />
-            </span>
-          </label>
-
-          <label className="mt-4 block text-sm font-medium">{setupUser ? 'Crie sua senha' : 'Senha'}
-            <span className="relative mt-1.5 block">
-              <Lock className="absolute left-3 top-3.5 h-4 w-4 text-stone-400" />
-              <input value={password} onChange={(e) => setPassword(e.target.value)} type={show ? 'text' : 'password'} required autoComplete={setupUser ? 'new-password' : 'current-password'}
-                placeholder="Sua senha" className="w-full rounded-xl border border-stone-300 bg-white py-3 pl-10 pr-11 text-base outline-none focus:border-[#8a4b2a] focus:ring-2 focus:ring-[#8a4b2a]/20" />
-              <button type="button" onClick={() => setShow(!show)} className="absolute right-2 top-2.5 rounded-lg p-1.5 text-stone-500" aria-label="Mostrar senha">
-                {show ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+              <button disabled={busy} className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-[#8a4b2a] py-3.5 font-semibold text-white shadow-sm transition hover:bg-[#74401f] active:scale-[0.99] disabled:opacity-60">
+                {busy ? 'Entrando…' : 'Entrar no sistema'} <ArrowRight className="h-5 w-5" />
               </button>
-            </span>
-          </label>
-
-          {setupUser && (
-            <label className="mt-4 block text-sm font-medium">Repita a senha
-              <input value={confirm} onChange={(e) => setConfirm(e.target.value)} type={show ? 'text' : 'password'} required autoComplete="new-password"
-                placeholder="Repita a senha" className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3 py-3 text-base outline-none focus:border-[#8a4b2a] focus:ring-2 focus:ring-[#8a4b2a]/20" />
-            </label>
+              <div className="mt-5 grid grid-cols-2 gap-3">
+                <button type="button" onClick={() => go('cadastro')} className="flex items-center justify-center gap-2 rounded-xl border border-[#8a4b2a] py-3 font-semibold text-[#8a4b2a] transition hover:bg-[#8a4b2a]/5">
+                  <UserPlus className="h-5 w-5" /> Novo cadastro
+                </button>
+                <button type="button" onClick={() => go('master')} className="flex items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white py-3 font-semibold text-stone-700 transition hover:bg-stone-50">
+                  <ShieldCheck className="h-5 w-5" /> Acesso Master
+                </button>
+              </div>
+              <p className="mt-4 text-center text-xs leading-relaxed text-stone-500">
+                Loja nova? Toque em Novo cadastro. A ativação é feita pelo administrador.
+              </p>
+            </form>
           )}
 
-          {error && <p className="mt-4 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2.5 text-sm text-rose-700">{error}</p>}
+          {mode === 'cadastro' && (
+            <form onSubmit={submitCadastro}>
+              <label className={`${labelCls} mt-6`}>Nome da loja
+                <span className="relative mt-1.5 block">
+                  <Store className="absolute left-3 top-3.5 h-4 w-4 text-stone-400" />
+                  <input value={nomeLoja} onChange={(e) => setNomeLoja(e.target.value)} required placeholder="Ex.: Elegance Perfumaria & Calçados" className={inputCls} />
+                </span>
+              </label>
+              <label className={`${labelCls} mt-4`}>Seu nome (responsável pela loja)
+                <span className="relative mt-1.5 block">
+                  <UserIcon className="absolute left-3 top-3.5 h-4 w-4 text-stone-400" />
+                  <input value={adminNome} onChange={(e) => setAdminNome(e.target.value)} required autoComplete="name" placeholder="Seu nome" className={inputCls} />
+                </span>
+              </label>
+              {emailField()}
+              <label className={`${labelCls} mt-4`}>Telefone / WhatsApp
+                <span className="relative mt-1.5 block">
+                  <Phone className="absolute left-3 top-3.5 h-4 w-4 text-stone-400" />
+                  <input value={telefone} onChange={(e) => setTelefone(e.target.value)} type="tel" autoComplete="tel" placeholder="(81) 99999-9999" className={inputCls} />
+                </span>
+              </label>
+              {passwordField('Crie sua senha', password, setPassword, 'new-password')}
+              {passwordField('Repita a senha', confirm, setConfirm, 'new-password')}
+              <button disabled={busy} className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-[#8a4b2a] py-3.5 font-semibold text-white shadow-sm transition hover:bg-[#74401f] active:scale-[0.99] disabled:opacity-60">
+                {busy ? 'Cadastrando…' : 'Cadastrar minha loja'} <ArrowRight className="h-5 w-5" />
+              </button>
+              <p className="mt-4 text-center text-xs leading-relaxed text-stone-500">
+                Depois do cadastro, sua loja fica pendente até o administrador ativar.
+              </p>
+              <button type="button" onClick={() => go('login')} className="mt-3 flex w-full items-center justify-center gap-2 text-sm font-medium text-stone-600 hover:underline">
+                <ArrowLeft className="h-4 w-4" /> Voltar para o login
+              </button>
+            </form>
+          )}
 
-          <button className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-[#8a4b2a] py-3.5 font-semibold text-white shadow-sm transition hover:bg-[#74401f] active:scale-[0.99]">
-            {setupUser ? 'Definir senha e entrar' : 'Entrar no sistema'} <ArrowRight className="h-5 w-5" />
-          </button>
-          <p className="mt-4 text-center text-xs leading-relaxed text-stone-500">
-            Primeiro acesso? Toque no seu nome, digite seu e-mail e clique em entrar para criar a senha. Não existe senha padrão.
-          </p>
-        </form>
+          {mode === 'master' && (
+            <form onSubmit={submitMaster}>
+              <label className={`${labelCls} mt-6`}>E-mail master
+                <span className="relative mt-1.5 block">
+                  <Mail className="absolute left-3 top-3.5 h-4 w-4 text-stone-400" />
+                  <input value={MASTER_EMAIL} disabled type="email" className={inputCls} />
+                </span>
+              </label>
+              {masterDefinido === false && (
+                <p className="mt-4 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2.5 text-sm text-amber-900">
+                  Primeiro acesso master: crie sua senha agora. Não existe senha padrão.
+                </p>
+              )}
+              {passwordField(masterDefinido === false ? 'Crie a senha master' : 'Senha master', password, setPassword, masterDefinido === false ? 'new-password' : 'current-password')}
+              {masterDefinido === false && passwordField('Repita a senha', confirm, setConfirm, 'new-password')}
+              <button disabled={busy || masterDefinido === null} className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-stone-900 py-3.5 font-semibold text-white shadow-sm transition hover:bg-stone-800 active:scale-[0.99] disabled:opacity-60">
+                {busy ? 'Entrando…' : masterDefinido === false ? 'Definir senha e entrar' : 'Entrar no Painel Master'} <ShieldCheck className="h-5 w-5" />
+              </button>
+              <button type="button" onClick={() => go('login')} className="mt-4 flex w-full items-center justify-center gap-2 text-sm font-medium text-stone-600 hover:underline">
+                <ArrowLeft className="h-4 w-4" /> Voltar para o login da loja
+              </button>
+            </form>
+          )}
+
+          {mode === 'recuperar' && (
+            <form onSubmit={submitRecuperar}>
+              {emailField()}
+              <p className="mt-4 text-sm leading-relaxed text-stone-600">
+                Geramos um código de 6 dígitos, válido por 24 horas. Ele aparece para o administrador, que te passa o código para redefinir a senha.
+              </p>
+              <button disabled={busy} className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-[#8a4b2a] py-3.5 font-semibold text-white shadow-sm transition hover:bg-[#74401f] active:scale-[0.99] disabled:opacity-60">
+                {busy ? 'Gerando…' : 'Gerar código de recuperação'} <KeyRound className="h-5 w-5" />
+              </button>
+              <button type="button" onClick={() => go('redefinir')} className="mt-4 flex w-full items-center justify-center gap-2 text-sm font-medium text-[#8a4b2a] hover:underline">
+                Já tenho o código
+              </button>
+              <button type="button" onClick={() => go('login')} className="mt-2 flex w-full items-center justify-center gap-2 text-sm font-medium text-stone-600 hover:underline">
+                <ArrowLeft className="h-4 w-4" /> Voltar para o login
+              </button>
+            </form>
+          )}
+
+          {mode === 'redefinir' && (
+            <form onSubmit={submitRedefinir}>
+              {emailField()}
+              <label className={`${labelCls} mt-4`}>Código de recuperação
+                <span className="relative mt-1.5 block">
+                  <KeyRound className="absolute left-3 top-3.5 h-4 w-4 text-stone-400" />
+                  <input value={codigo} onChange={(e) => setCodigo(e.target.value.replace(/\D/g, '').slice(0, 6))} required inputMode="numeric" placeholder="6 dígitos" className={`${inputCls} tracking-[0.3em]`} />
+                </span>
+              </label>
+              {passwordField('Nova senha', password, setPassword, 'new-password')}
+              {passwordField('Repita a nova senha', confirm, setConfirm, 'new-password')}
+              <button disabled={busy} className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-[#8a4b2a] py-3.5 font-semibold text-white shadow-sm transition hover:bg-[#74401f] active:scale-[0.99] disabled:opacity-60">
+                {busy ? 'Redefinindo…' : 'Redefinir senha'} <ArrowRight className="h-5 w-5" />
+              </button>
+              <button type="button" onClick={() => go('login')} className="mt-4 flex w-full items-center justify-center gap-2 text-sm font-medium text-stone-600 hover:underline">
+                <ArrowLeft className="h-4 w-4" /> Voltar para o login
+              </button>
+            </form>
+          )}
+        </div>
       </section>
     </div>
   );

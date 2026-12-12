@@ -1,65 +1,178 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { User, UserRole, Seller, SellerPermissions, DEFAULT_SELLER_PERMISSIONS } from '../types';
 import { db } from '../services/db';
+import { api, ApiError, LojaInfo } from '../services/api';
+
+const MASTER_SESSION_KEY = 'elegance_master_session_v3';
+const LOJA_SESSION_KEY = 'elegance_loja_session_v3';
+
+interface LojaSession {
+  token: string;
+  loja: LojaInfo;
+  user: User;
+}
 
 interface AuthContextType {
   currentUser: User;
   users: User[];
   sellers: Seller[];
   currentSeller: Seller | null;
-  login: (email: string, password: string) => { status: 'ok' | 'setup' | 'invalid'; user?: User };
-  setupPassword: (user: User, password: string) => { success: boolean; error?: string };
+  loja: LojaInfo | null;
+  login: (email: string, password: string) => Promise<void>;
+  register: (input: { nomeLoja: string; adminNome: string; email: string; telefone?: string; senha: string }) => Promise<string>;
+  requestRecovery: (email: string) => Promise<string>;
+  resetPassword: (email: string, codigo: string, novaSenha: string) => Promise<string>;
+  masterLogin: (password: string) => Promise<void>;
+  setupMaster: (password: string) => Promise<void>;
+  masterLogout: () => void;
+  isMasterLoggedIn: boolean;
+  masterToken: string | null;
   canAccess: (module: string) => boolean;
   hasPermission: (permissionKey: keyof SellerPermissions) => boolean;
   refreshUsers: () => void;
   refreshSellers: () => void;
-  logout: () => void;
+  logout: () => Promise<void>;
   isLoggedIn: boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+function readLojaSession(): LojaSession | null {
+  try {
+    const raw = localStorage.getItem(LOJA_SESSION_KEY);
+    return raw ? (JSON.parse(raw) as LojaSession) : null;
+  } catch {
+    return null;
+  }
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [currentUser, setCurrentUser] = useState<User>(() => db.getSession() || db.getCurrentUser());
+  const [lojaSession, setLojaSession] = useState<LojaSession | null>(() => readLojaSession());
+  const [masterToken, setMasterToken] = useState<string | null>(() => localStorage.getItem(MASTER_SESSION_KEY));
   const [users, setUsers] = useState<User[]>(() => db.getUsers());
   const [sellers, setSellers] = useState<Seller[]>(() => db.getSellers());
-  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => !!db.getSession());
 
-  const refreshUsers = () => {
-    setUsers(db.getUsers());
-  };
+  const currentUser: User = lojaSession?.user || db.getCurrentUser();
+  const isLoggedIn = !!lojaSession;
+  const isMasterLoggedIn = !!masterToken;
 
-  const refreshSellers = () => {
-    setSellers(db.getSellers());
-  };
+  const refreshUsers = () => setUsers(db.getUsers());
+  const refreshSellers = () => setSellers(db.getSellers());
+
+  // Ao abrir com sessão salva: confere se a loja continua ativa e traz os
+  // dados mais recentes do servidor (outro aparelho pode ter salvado).
+  const validatedRef = useRef(false);
+  useEffect(() => {
+    if (validatedRef.current || !lojaSession) return;
+    validatedRef.current = true;
+    const remote = db.getRemoteSession();
+    if (!remote || remote.token !== lojaSession.token) {
+      db.setRemoteSession({ token: lojaSession.token, lojaId: lojaSession.loja.id, dataRevision: remote?.dataRevision ?? 0 });
+    }
+    api.getState(lojaSession.token)
+      .then((res) => {
+        const current = db.getRemoteSession();
+        if (res.data && res.dataRevision > (current?.dataRevision ?? 0)) {
+          db.applyRemoteData(res.data);
+          db.setRemoteSession({ token: lojaSession.token, lojaId: lojaSession.loja.id, dataRevision: res.dataRevision });
+          refreshUsers();
+          refreshSellers();
+        }
+      })
+      .catch((e) => {
+        if (e instanceof ApiError && e.status === 401) {
+          db.setRemoteSession(null);
+          localStorage.removeItem(LOJA_SESSION_KEY);
+          setLojaSession(null);
+          db.clearLocalStoreData();
+        }
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const currentSeller = currentUser?.sellerId ? db.getSellerById(currentUser.sellerId) || null : null;
 
-  const finishLogin = (user: User) => {
+  const finishLojaLogin = async (result: Awaited<ReturnType<typeof api.login>>) => {
+    const { token, loja, user, data, dataRevision } = result;
+    db.setRemoteSession({ token, lojaId: loja.id, dataRevision });
+    if (data) {
+      db.applyRemoteData(data);
+    } else if (db.hasLocalDataWorthMigrating()) {
+      // Primeira entrada desta loja: sobe os dados reais que estavam só
+      // neste navegador (versão antiga), sem apagar nada.
+      const settings = db.getSettings();
+      if (!settings.storeName || settings.storeName === 'Elegance Perfumaria & Calçados') {
+        settings.storeName = loja.nomeLoja;
+        db.saveSettings(settings);
+      }
+      await db.syncNow();
+    } else {
+      db.applyRemoteData(db.buildFreshStoreData(loja.id, loja.nomeLoja, loja.adminNome, loja.email));
+      await db.syncNow();
+    }
+    // Garante o admin da loja na lista de usuários internos.
+    if (user.role === 'ADMIN' && !db.getUsers().some((u) => u.id === user.id)) {
+      db.saveUser(user);
+      await db.syncNow();
+    }
     db.setSession(user);
-    setCurrentUser(user);
-    setIsLoggedIn(true);
-    db.addAuditLog('LOGIN', 'Autenticação', user.id, `Usuário ${user.name} (${user.role}) efetuou login no sistema.`);
+    const session: LojaSession = { token, loja, user };
+    localStorage.setItem(LOJA_SESSION_KEY, JSON.stringify(session));
+    setLojaSession(session);
+    refreshUsers();
+    refreshSellers();
+    db.addAuditLog('LOGIN', 'Autenticação', user.id, `Usuário ${user.name} (${user.role}) efetuou login na loja ${loja.nomeLoja}.`);
   };
 
-  const login = (email: string, password: string) => {
-    const res = db.verifyLogin(email, password);
-    if (res.status === 'ok') finishLogin(res.user);
-    return res.status === 'invalid' ? { status: 'invalid' as const } : { status: res.status, user: res.user };
+  const login = async (email: string, password: string) => {
+    const result = await api.login(email.trim(), password);
+    await finishLojaLogin(result);
   };
 
-  const setupPassword = (user: User, password: string) => {
-    const res = user.sellerId
-      ? db.setSellerPasswordByEmail(user.email, password)
-      : db.setUserPassword(user.id, password);
-    if (res.success) finishLogin(user);
-    return res;
+  const register = async (input: { nomeLoja: string; adminNome: string; email: string; telefone?: string; senha: string }) => {
+    const res = await api.register({ ...input, email: input.email.trim() });
+    return res.message;
   };
 
-  const logout = () => {
-    db.setSession(null);
-    setIsLoggedIn(false);
+  const requestRecovery = async (email: string) => {
+    const res = await api.requestRecovery(email.trim());
+    return res.message;
+  };
+
+  const resetPassword = async (email: string, codigo: string, novaSenha: string) => {
+    const res = await api.resetPassword(email.trim(), codigo.trim(), novaSenha);
+    return res.message;
+  };
+
+  const finishMasterLogin = (token: string) => {
+    localStorage.setItem(MASTER_SESSION_KEY, token);
+    setMasterToken(token);
+  };
+
+  const masterLogin = async (password: string) => {
+    const res = await api.masterLogin(password);
+    finishMasterLogin(res.token);
+  };
+
+  const setupMaster = async (password: string) => {
+    const res = await api.setupMaster(password);
+    finishMasterLogin(res.token);
+  };
+
+  const masterLogout = () => {
+    localStorage.removeItem(MASTER_SESSION_KEY);
+    setMasterToken(null);
+  };
+
+  const logout = async () => {
     db.addAuditLog('LOGOUT', 'Autenticação', currentUser.id, `Usuário ${currentUser.name} efetuou logout.`);
+    await db.syncNow();
+    db.setRemoteSession(null);
+    localStorage.removeItem(LOJA_SESSION_KEY);
+    setLojaSession(null);
+    db.clearLocalStoreData();
+    refreshUsers();
+    refreshSellers();
   };
 
   const hasPermission = (permissionKey: keyof SellerPermissions): boolean => {
@@ -73,7 +186,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return !!seller.permissions?.[permissionKey];
     }
 
-    // Cashier role
     if (currentUser.role === 'CASHIER') {
       if (permissionKey === 'pos_access' || permissionKey === 'pos_make_sales') return true;
       if (permissionKey === 'pos_apply_discount') return true;
@@ -92,13 +204,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (role === 'ADMIN') return true;
 
     if (role === 'MANAGER') {
-      // Manager has access to: Dashboard, Produtos, Estoque, Fornecedores, Vendas/PDV, Caixa, Relatórios, Auditoria/Histórico, Vendedores
       const allowed = ['dashboard', 'pos', 'products', 'stock', 'purchases', 'suppliers', 'cash', 'reports', 'audit', 'sellers'];
       return allowed.includes(mod);
     }
 
     if (role === 'CASHIER') {
-      // Cashier has access only to: PDV/Vendas, Caixa (Abertura, Movimentações permitidas, Fechamento)
       const allowed = ['pos', 'cash'];
       return allowed.includes(mod);
     }
@@ -133,8 +243,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         users,
         sellers,
         currentSeller,
+        loja: lojaSession?.loja || null,
         login,
-        setupPassword,
+        register,
+        requestRecovery,
+        resetPassword,
+        masterLogin,
+        setupMaster,
+        masterLogout,
+        isMasterLoggedIn,
+        masterToken,
         canAccess,
         hasPermission,
         refreshUsers,
