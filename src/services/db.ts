@@ -49,7 +49,7 @@ const STORAGE_KEYS = {
   REMOTE: 'elegance_remote_v3',
 };
 
-// Coleções da loja que sincronizam com o banco compartilhado (Firebase/Firestore).
+// Coleções da loja que sincronizam com o banco compartilhado (Supabase/Postgres).
 const REMOTE_DATA_KEYS: Record<string, string> = {
   products: STORAGE_KEYS.PRODUCTS,
   suppliers: STORAGE_KEYS.SUPPLIERS,
@@ -821,7 +821,7 @@ class DatabaseService {
     if (user) this.setCurrentUser(user);
   }
 
-  // --- BANCO COMPARTILHADO (Firebase/Firestore via /api) ---
+  // --- BANCO COMPARTILHADO (Supabase/Postgres via /api) ---
   public getRemoteSession(): RemoteSession | null {
     return this.get<RemoteSession | null>(STORAGE_KEYS.REMOTE, null);
   }

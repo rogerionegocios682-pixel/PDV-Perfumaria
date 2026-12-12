@@ -1,4 +1,4 @@
-// Testes da API do PDV com fallback de arquivo (sem Firebase).
+// Testes da API do PDV com fallback de arquivo (sem Supabase configurado).
 // Uso: PDV_STATE_FILE=/tmp/pdv_test_state.json node tests/api.test.mjs
 import fs from 'node:fs';
 import handler from '../api/index.js';

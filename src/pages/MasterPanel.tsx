@@ -81,9 +81,9 @@ export const MasterPanel: React.FC = () => {
       </header>
 
       <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
-        {backend && backend !== 'firestore' && (
+        {backend && backend !== 'supabase' && (
           <p className="mb-5 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900">
-            Banco compartilhado ainda não configurado neste ambiente (falta a FIREBASE_SERVICE_ACCOUNT na Vercel). Cadastros aqui podem não ficar salvos entre aparelhos.
+            Banco compartilhado ainda não configurado neste ambiente (falta a SUPABASE_DATABASE_URL na Vercel). Cadastros aqui podem não ficar salvos entre aparelhos.
           </p>
         )}
         {notice && <p className="mb-5 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-800">{notice}</p>}
