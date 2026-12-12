@@ -19,8 +19,14 @@ export function downloadPdf(filename: string, title: string, lines: string[]): B
   const fontBoldId = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
   const pageIds: number[] = [];
   for (const page of pages) {
-    let content = `BT /F2 15 Tf 48 792 Td (${esc(title)}) Tj ET\n`;
-    let y = 762;
+    // Logomarca PDV Gestao - Herculano Gestor (vetor): selo terracota, H creme, barra dourada
+    let content = '0.54 0.29 0.16 rg 48 786 34 34 re f\n'
+      + '1 0.97 0.93 rg 57 793 5 20 re f 68 793 5 20 re f\n'
+      + '0.85 0.64 0.25 rg 60 800 16 4 re f\n'
+      + `BT /F2 13 Tf 92 806 Td (PDV Gestao) Tj ET\n`
+      + `BT /F1 8 Tf 92 794 Td (HERCULANO GESTOR) Tj ET\n`
+      + `BT /F2 15 Tf 48 762 Td (${esc(title)}) Tj ET\n`;
+    let y = 732;
     for (const line of page) {
       const bold = line.startsWith('**');
       const text = bold ? line.slice(2) : line;
@@ -75,7 +81,7 @@ export function saleReceiptLines(sale: Sale, settings: StoreSettings): string[] 
   for (const p of sale.payments) lines.push(`${PAY[p.method] || p.method}: ${money(p.amount)}`);
   if (sale.amountReceived != null) lines.push(`Valor recebido: ${money(sale.amountReceived)}`);
   if (sale.change) lines.push(`Troco: ${money(sale.change)}`);
-  lines.push('', settings.receiptFooterMessage, 'Obrigado pela preferencia!');
+  lines.push('', settings.receiptFooterMessage, 'Obrigado pela preferencia!', '', 'PDV Gestao - Herculano Gestor');
   return lines;
 }
 

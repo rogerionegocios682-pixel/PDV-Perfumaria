@@ -3,6 +3,7 @@ import { Printer, X, CheckCircle, Download, Sparkles } from 'lucide-react';
 import { Sale, StoreSettings } from '../../types';
 import { db } from '../../services/db';
 import { downloadSalePdf } from '../../services/pdf';
+import { BrandMark } from './BrandLogo';
 
 interface ReceiptModalProps {
   sale: Sale | null;
@@ -40,7 +41,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClos
           {/* Header */}
           <div className="text-center border-b border-dashed border-stone-300 pb-3 space-y-1">
             <div className="flex justify-center items-center space-x-1.5 text-amber-800 mb-1">
-              <Sparkles className="w-4 h-4" />
+              <BrandMark className="w-6 h-6" />
               <span className="font-serif font-bold text-sm tracking-wider uppercase">{settings.storeName}</span>
             </div>
             <div className="text-[11px] text-stone-600">{settings.address}</div>
@@ -141,7 +142,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClos
           {/* Footer message */}
           <div className="text-center pt-2 space-y-1 text-[11px] text-stone-600">
             <p className="italic">{settings.receiptFooterMessage}</p>
-            <p className="text-[10px] text-stone-400">Elegance Perfumaria &amp; Calçados</p>
+            <p className="text-[10px] text-stone-400">PDV Gestão · Herculano Gestor</p>
           </div>
         </div>
 

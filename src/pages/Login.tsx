@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Lock, Mail, Eye, EyeOff, Footprints, Sparkles, ArrowRight, ArrowLeft, Store, ShieldCheck, KeyRound, UserPlus, Phone, User as UserIcon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
+import { BrandMark } from '../components/common/BrandLogo';
 
 type Mode = 'login' | 'cadastro' | 'master' | 'recuperar' | 'redefinir';
 
@@ -136,7 +137,7 @@ export const Login: React.FC = () => {
   );
 
   const titles: Record<Mode, { title: string; subtitle: string }> = {
-    login: { title: 'Elegance Perfumaria & Calçados', subtitle: 'Entre para abrir o caixa e vender' },
+    login: { title: 'PDV Gestão', subtitle: 'Herculano Gestor — entre para abrir o caixa e vender' },
     cadastro: { title: 'Novo cadastro', subtitle: 'Cadastre sua loja para usar o PDV' },
     master: { title: 'Acesso Master', subtitle: 'Administração das lojas cadastradas' },
     recuperar: { title: 'Esqueci minha senha', subtitle: 'Geramos um código de recuperação para você' },
@@ -162,9 +163,11 @@ export const Login: React.FC = () => {
       <section className="flex items-center justify-center px-4 py-10 sm:px-8">
         <div className="w-full max-w-md rounded-[28px] border border-[#e7d8c6] bg-[#fffaf3] p-6 shadow-[0_24px_60px_rgba(93,58,35,0.16)] sm:p-8">
           <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#8a4b2a] text-white">
-              {mode === 'master' ? <ShieldCheck className="h-6 w-6" /> : <Sparkles className="h-6 w-6" />}
-            </div>
+            {mode === 'master' ? (
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#8a4b2a] text-white"><ShieldCheck className="h-6 w-6" /></div>
+            ) : (
+              <BrandMark className="h-12 w-12 shrink-0" />
+            )}
             <div>
               <h2 className="font-serif text-2xl leading-tight">{titles[mode].title}</h2>
               <p className="text-sm text-stone-500">{titles[mode].subtitle}</p>
