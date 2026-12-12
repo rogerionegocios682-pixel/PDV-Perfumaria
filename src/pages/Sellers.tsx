@@ -34,7 +34,7 @@ import { db } from '../services/db';
 import { Seller, SellerPermissions, SellerCommission, DEFAULT_SELLER_PERMISSIONS } from '../types';
 
 export const Sellers: React.FC = () => {
-  const { currentUser, loginAsSeller, refreshSellers } = useAuth();
+  const { currentUser, refreshSellers } = useAuth();
   const [sellers, setSellers] = useState<Seller[]>(() => db.getSellers());
   const [commissions, setCommissions] = useState<SellerCommission[]>(() => db.getCommissions());
   const [activeSubTab, setActiveSubTab] = useState<'sellers' | 'commissions' | 'ranking'>('sellers');
@@ -400,12 +400,6 @@ export const Sellers: React.FC = () => {
     }
   };
 
-  // Quick Switch Seller / Login
-  const handleFastLoginAsSeller = (seller: Seller) => {
-    loginAsSeller(seller);
-    showNotification('success', `Sessão alternada para o vendedor: ${seller.name}`);
-  };
-
   return (
     <div className="space-y-6 pb-16">
       {/* Toast Alert */}
@@ -657,15 +651,6 @@ export const Sellers: React.FC = () => {
                       </button>
                     </div>
 
-                    {seller.active && !isCurrentlyLogged && (
-                      <button
-                        onClick={() => handleFastLoginAsSeller(seller)}
-                        className="px-2.5 py-1 bg-purple-50 hover:bg-purple-100 text-purple-800 rounded-lg font-medium text-[11px] transition-colors"
-                        title="Simular ou iniciar sessão como este vendedor"
-                      >
-                        Conectar
-                      </button>
-                    )}
                   </div>
                 </div>
               );

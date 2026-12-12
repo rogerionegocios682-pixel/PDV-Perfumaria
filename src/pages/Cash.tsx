@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   Printer,
+  Download,
   CheckCircle2,
   AlertTriangle,
   Clock,
@@ -18,6 +19,7 @@ import { useCash } from '../context/CashContext';
 import { useAuth } from '../context/AuthContext';
 import { db } from '../services/db';
 import { CashRegister, CashMovement } from '../types';
+import { downloadClosingPdf } from '../services/pdf';
 
 export const Cash: React.FC = () => {
   const { isCashOpen, activeRegister, drawerStats, openCash, closeCash, addMovement } = useCash();
@@ -104,7 +106,11 @@ export const Cash: React.FC = () => {
       return;
     }
 
-    setSuccessMessage('Caixa encerrado com sucesso. Comprovante arquivado.');
+    if (res.closing) {
+      const daySales = db.getSales().filter((sale) => sale.cashRegisterId === res.closing!.cashRegisterId && sale.status === 'CONCLUIDA');
+      try { downloadClosingPdf(res.closing, daySales, db.getSettings()); } catch { /* relatório fica no histórico */ }
+    }
+    setSuccessMessage('Caixa encerrado com sucesso. PDF do fechamento gerado.');
     setTimeout(() => setSuccessMessage(''), 4000);
     setIsCloseModalOpen(false);
   };
@@ -255,6 +261,27 @@ export const Cash: React.FC = () => {
                 Total consolidado nesta abertura (todas as formas)
               </p>
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+            {([['Dinheiro', drawerStats.salesCash], ['Pix', drawerStats.salesPix], ['Débito', drawerStats.salesDebit], ['Crédito', drawerStats.salesCredit]] as const).map(([label, value]) => (
+              <div key={label} className="rounded-2xl border border-stone-200 bg-[#fffaf3] px-3 py-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">{label}</div>
+                <div className="font-mono font-bold text-stone-900">R$ {value.toFixed(2)}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="space-y-2">
+            <h3 className="font-semibold text-stone-900 text-sm">Vendas desta abertura</h3>
+            {db.getSales().filter((sale) => sale.cashRegisterId === activeRegister.id && sale.status === 'CONCLUIDA').length === 0 ? (
+              <p className="text-xs text-stone-400 italic">Nenhuma venda ainda. Abra o PDV e faça a primeira venda do dia.</p>
+            ) : db.getSales().filter((sale) => sale.cashRegisterId === activeRegister.id && sale.status === 'CONCLUIDA').map((sale) => (
+              <div key={sale.id} className="flex items-center justify-between gap-3 rounded-xl border border-stone-200/80 bg-stone-50/70 px-3 py-2.5 text-xs">
+                <span className="min-w-0 truncate"><strong>#{sale.saleNumber}</strong> · {new Date(sale.date).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} · {sale.items.map((i) => `${i.quantity}x ${i.productName}${i.size ? ` tam. ${i.size}` : ''}`).join(', ')}</span>
+                <span className="shrink-0 font-mono font-bold">R$ {sale.total.toFixed(2)}</span>
+              </div>
+            ))}
           </div>
 
           {/* Movements Timeline */}
@@ -705,7 +732,7 @@ export const Cash: React.FC = () => {
               return (
                 <div className="p-6 space-y-3 text-xs font-mono">
                   <div className="text-center border-b pb-2">
-                    <div className="font-bold text-sm">PERFUMARIA ELEGANCE</div>
+                    <div className="font-bold text-sm">ELEGANCE PERFUMARIA &amp; CALÇADOS</div>
                     <div className="text-[10px] text-stone-500">RELATÓRIO DE FECHAMENTO DE CAIXA</div>
                   </div>
 
@@ -760,6 +787,15 @@ export const Cash: React.FC = () => {
                   </div>
 
                   <div className="pt-3 flex justify-end space-x-2">
+                    {closing && (
+                      <button
+                        onClick={() => downloadClosingPdf(closing, db.getSales().filter((sale) => sale.cashRegisterId === closing.cashRegisterId && sale.status === 'CONCLUIDA'), db.getSettings())}
+                        className="px-4 py-2 bg-emerald-700 text-white font-bold rounded-xl flex items-center space-x-1"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>PDF do fechamento</span>
+                      </button>
+                    )}
                     <button
                       onClick={() => window.print()}
                       className="px-4 py-2 bg-amber-600 text-white font-bold rounded-xl flex items-center space-x-1"

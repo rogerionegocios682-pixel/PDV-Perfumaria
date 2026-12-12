@@ -43,6 +43,8 @@ const STORAGE_KEYS = {
   SELLERS: 'perfumaria_sellers_v1',
   SELLER_COMMISSIONS: 'perfumaria_seller_commissions_v1',
   CURRENT_SELLER: 'perfumaria_current_seller_v1',
+  AUTH: 'elegance_auth_v2',
+  SESSION: 'elegance_session_v2',
 };
 
 // Seed Users
@@ -300,13 +302,48 @@ const INITIAL_PRODUCTS: Product[] = [
   },
 ];
 
+
+// Seed Calçados (estoque por numeração)
+const INITIAL_SHOES: Product[] = [
+  {
+    id: 'prod_calc_1', code: 'CALC-001', barcode: '7892001003011',
+    name: 'Tênis Urban Confort', brand: 'Passo Livre', category: 'Calçados', productType: 'Tênis',
+    volumeMl: '', fragrance: '', model: 'Urban Confort', color: 'Branco',
+    sizes: ['36','37','38','39','40','41','42'], stockBySize: { '36': 2, '37': 3, '38': 4, '39': 4, '40': 3, '41': 2, '42': 1 },
+    supplierId: 'sup_2', costPrice: 110.0, salePrice: 249.9, currentStock: 19, minStock: 5, unit: 'PAR',
+    createdAt: '2026-02-01T10:00:00.000Z', active: true,
+    imageUrl: 'https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=400&auto=format&fit=crop&q=80',
+    notes: 'Tênis casual para o dia a dia.',
+  },
+  {
+    id: 'prod_calc_2', code: 'CALC-002', barcode: '7892001003028',
+    name: 'Sandália Salto Bloco', brand: 'Passo Livre', category: 'Calçados', productType: 'Sandália',
+    volumeMl: '', fragrance: '', model: 'Salto Bloco 5cm', color: 'Caramelo',
+    sizes: ['34','35','36','37','38','39'], stockBySize: { '34': 1, '35': 2, '36': 3, '37': 3, '38': 2, '39': 1 },
+    supplierId: 'sup_2', costPrice: 75.0, salePrice: 179.9, currentStock: 12, minStock: 4, unit: 'PAR',
+    createdAt: '2026-02-01T10:00:00.000Z', active: true,
+    imageUrl: 'https://images.unsplash.com/photo-1603487742131-4160ec999306?w=400&auto=format&fit=crop&q=80',
+    notes: 'Sandália confortável para festa e trabalho.',
+  },
+  {
+    id: 'prod_calc_3', code: 'CALC-003', barcode: '7892001003035',
+    name: 'Sapato Social Couro', brand: 'Couro Nobre', category: 'Calçados', productType: 'Sapato Social',
+    volumeMl: '', fragrance: '', model: 'Social Derby', color: 'Preto',
+    sizes: ['38','39','40','41','42','43','44'], stockBySize: { '38': 2, '39': 3, '40': 4, '41': 3, '42': 2, '43': 1, '44': 1 },
+    supplierId: 'sup_3', costPrice: 140.0, salePrice: 299.9, currentStock: 16, minStock: 4, unit: 'PAR',
+    createdAt: '2026-02-01T10:00:00.000Z', active: true,
+    imageUrl: 'https://images.unsplash.com/photo-1614252235316-8c857d38b5f4?w=400&auto=format&fit=crop&q=80',
+    notes: 'Couro legítimo, solado de borracha.',
+  },
+];
+
 // Seed Settings
 const INITIAL_SETTINGS: StoreSettings = {
-  storeName: 'Perfumaria Elegance & Fragrâncias',
+  storeName: 'Elegance Perfumaria & Calçados',
   cnpj: '12.345.678/0001-90',
   phone: '(11) 3210-9900',
   address: 'Rua Oscar Freire, 1024 - Jardins, São Paulo - SP',
-  receiptFooterMessage: 'Agradecemos a sua preferência! Trocas em até 30 dias com o frasco lacrado.',
+  receiptFooterMessage: 'Agradecemos a sua preferência! Trocas em até 30 dias com o produto sem uso e o comprovante.',
   allowNegativeStock: false,
   lowStockThreshold: 5,
 };
@@ -346,7 +383,7 @@ const INITIAL_SELLERS: Seller[] = [
     storeId: 'loja_principal',
     name: 'João da Silva',
     email: 'joao@loja.com',
-    passwordHash: hashPassword('123456'),
+    passwordHash: '',
     phone: '(11) 98123-4567',
     cpf: '123.456.789-01',
     commissionPercentage: 5,
@@ -360,7 +397,7 @@ const INITIAL_SELLERS: Seller[] = [
     storeId: 'loja_principal',
     name: 'Ana Beatriz Santos',
     email: 'ana@loja.com',
-    passwordHash: hashPassword('123456'),
+    passwordHash: '',
     phone: '(11) 97654-3210',
     cpf: '234.567.890-12',
     commissionPercentage: 7,
@@ -374,7 +411,7 @@ const INITIAL_SELLERS: Seller[] = [
     storeId: 'loja_principal',
     name: 'Marcos Vinícius Oliveira',
     email: 'marcos@loja.com',
-    passwordHash: hashPassword('123456'),
+    passwordHash: '',
     phone: '(11) 96543-2109',
     cpf: '345.678.901-23',
     commissionPercentage: 4,
@@ -678,6 +715,76 @@ class DatabaseService {
     if (!localStorage.getItem(STORAGE_KEYS.SELLER_COMMISSIONS)) {
       this.set(STORAGE_KEYS.SELLER_COMMISSIONS, INITIAL_SELLER_COMMISSIONS);
     }
+    // Migração v2: calçados entram sem apagar produtos existentes
+    const products = this.getProducts();
+    const missingShoes = INITIAL_SHOES.filter((shoe) => !products.some((p) => p.id === shoe.id || p.code === shoe.code));
+    if (missingShoes.length) this.set(STORAGE_KEYS.PRODUCTS, [...products, ...missingShoes]);
+    // Migração v2: senha padrão antiga de vendedor deixa de valer
+    const sellers = this.getSellers();
+    let sellersChanged = false;
+    for (const seller of sellers) {
+      if (seller.passwordHash === hashPassword('123456')) { seller.passwordHash = ''; sellersChanged = true; }
+    }
+    if (sellersChanged) this.set(STORAGE_KEYS.SELLERS, sellers);
+    const settings = this.getSettings();
+    if (settings.storeName === 'Perfumaria Elegance & Fragrâncias') {
+      settings.storeName = 'Elegance Perfumaria & Calçados';
+      this.set(STORAGE_KEYS.SETTINGS, settings);
+    }
+  }
+
+  // --- LOGIN COM SENHA ---
+  private getAuth(): Record<string, string> {
+    return this.get<Record<string, string>>(STORAGE_KEYS.AUTH, {});
+  }
+
+  public hasPassword(userId: string): boolean {
+    return !!this.getAuth()[userId];
+  }
+
+  public setUserPassword(userId: string, plain: string): { success: boolean; error?: string } {
+    if (!plain || plain.trim().length < 6) return { success: false, error: 'A senha deve ter pelo menos 6 caracteres.' };
+    const auth = this.getAuth();
+    auth[userId] = hashPassword(plain.trim());
+    this.set(STORAGE_KEYS.AUTH, auth);
+    return { success: true };
+  }
+
+  /** Retorna o usuário se e-mail+senha conferem; 'setup' se ainda não tem senha definida. */
+  public verifyLogin(email: string, plain: string): { status: 'ok'; user: User } | { status: 'setup'; user: User } | { status: 'invalid' } {
+    const clean = email.trim().toLowerCase();
+    const user = this.getUsers().find((u) => u.active && u.email.trim().toLowerCase() === clean);
+    if (user) {
+      const hash = this.getAuth()[user.id];
+      if (!hash) return { status: 'setup', user };
+      return hash === hashPassword(plain.trim()) ? { status: 'ok', user } : { status: 'invalid' };
+    }
+    const seller = this.getSellers().find((s) => s.active && s.email.trim().toLowerCase() === clean);
+    if (seller) {
+      const sellerUser: User = {
+        id: 'usr_' + seller.id, name: seller.name, email: seller.email, role: 'SELLER',
+        active: seller.active, avatar: seller.avatar, sellerId: seller.id, createdAt: seller.createdAt,
+      };
+      if (!seller.passwordHash) return { status: 'setup', user: sellerUser };
+      return seller.passwordHash === hashPassword(plain.trim()) ? { status: 'ok', user: sellerUser } : { status: 'invalid' };
+    }
+    return { status: 'invalid' };
+  }
+
+  public setSellerPasswordByEmail(email: string, plain: string): { success: boolean; error?: string } {
+    if (!plain || plain.trim().length < 6) return { success: false, error: 'A senha deve ter pelo menos 6 caracteres.' };
+    const seller = this.getSellerByEmail(email);
+    if (!seller) return { success: false, error: 'Vendedor não encontrado.' };
+    return this.changeSellerPassword(seller.id, plain);
+  }
+
+  public getSession(): User | null {
+    return this.get<User | null>(STORAGE_KEYS.SESSION, null);
+  }
+
+  public setSession(user: User | null): void {
+    this.set(STORAGE_KEYS.SESSION, user);
+    if (user) this.setCurrentUser(user);
   }
 
   // --- USERS & AUTH ---
@@ -746,7 +853,7 @@ class DatabaseService {
     if (sellerData.password && sellerData.password.trim().length > 0) {
       passwordHash = hashPassword(sellerData.password.trim());
     } else if (isNew && !passwordHash) {
-      passwordHash = hashPassword('123456');
+      passwordHash = ''; // definida pelo admin ou no primeiro acesso do vendedor
     }
 
     const toSave: Seller = {
@@ -1404,6 +1511,8 @@ class DatabaseService {
     customerDocument?: string;
     sellerId?: string;
     sellerName?: string;
+    amountReceived?: number;
+    change?: number;
   }): { success: boolean; sale?: Sale; error?: string } {
     const activeRegister = this.getActiveCashRegister();
     if (!activeRegister) {
@@ -1440,6 +1549,13 @@ class DatabaseService {
           error: `Estoque insuficiente para "${prod.name}". Solicitado: ${item.quantity}, Disponível: ${prod.currentStock}.`,
         };
       }
+      if (prod.category === 'Calçados' && prod.stockBySize) {
+        if (!item.size) return { success: false, error: `Escolha a numeração de "${prod.name}".` };
+        const sizeStock = prod.stockBySize[item.size] || 0;
+        if (sizeStock < item.quantity && !settings.allowNegativeStock) {
+          return { success: false, error: `Sem estoque do tamanho ${item.size} de "${prod.name}" (disponível: ${sizeStock}).` };
+        }
+      }
     }
 
     // Decrement stock and write stock movements
@@ -1453,6 +1569,9 @@ class DatabaseService {
       const prod = products[prodIndex];
       const prevStock = prod.currentStock;
       prod.currentStock = prevStock - item.quantity;
+      if (item.size && prod.stockBySize) {
+        prod.stockBySize = { ...prod.stockBySize, [item.size]: Math.max(0, (prod.stockBySize[item.size] || 0) - item.quantity) };
+      }
       products[prodIndex] = prod;
 
       const movement: StockMovement = {
@@ -1523,6 +1642,8 @@ class DatabaseService {
       discountTotal: params.discountTotal,
       total: params.total,
       payments: params.payments,
+      amountReceived: params.amountReceived,
+      change: params.change,
       status: 'CONCLUIDA',
       createdAt: new Date().toISOString(),
     };
@@ -1580,6 +1701,9 @@ class DatabaseService {
         const prod = products[prodIndex];
         const prevStock = prod.currentStock;
         prod.currentStock = prevStock + item.quantity;
+        if (item.size && prod.stockBySize) {
+          prod.stockBySize = { ...prod.stockBySize, [item.size]: (prod.stockBySize[item.size] || 0) + item.quantity };
+        }
         products[prodIndex] = prod;
 
         const movement: StockMovement = {

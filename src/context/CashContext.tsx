@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { CashRegister, CashClosing } from '../types';
+import { CashRegister, CashClosing, CashMovement } from '../types';
 import { db } from '../services/db';
 
 export interface CashSummary {
@@ -16,10 +16,20 @@ export interface CashSummary {
   expectedDrawerCash: number;
 }
 
+export type ActiveRegister = CashRegister & { openedByName: string; movements: CashMovement[] };
+
 interface CashContextType {
-  activeRegister: CashRegister | undefined;
+  activeRegister: ActiveRegister | undefined;
   isCashOpen: boolean;
   summary: CashSummary;
+  drawerStats: {
+    expectedCash: number; initialFund: number; salesCash: number; salesPix: number;
+    salesDebit: number; salesCredit: number; salesOther: number; totalSales: number;
+    totalSangrias: number; totalSuprimentos: number;
+  };
+  openCash: (initialFund: number, notes?: string) => { success: boolean; error?: string };
+  closeCash: (reportedCash: number, notes?: string) => { success: boolean; error?: string; closing?: CashClosing };
+  addMovement: (type: 'SUPRIMENTO' | 'SANGRIA', amount: number, reason: string) => { success: boolean; error?: string };
   refreshCash: () => void;
   openRegister: (initialFund: number, notes?: string) => { success: boolean; error?: string };
   closeRegister: (reportedCash: number, notes?: string) => { success: boolean; error?: string; closing?: CashClosing };
@@ -42,7 +52,7 @@ const defaultSummary: CashSummary = {
 const CashContext = createContext<CashContextType | undefined>(undefined);
 
 export const CashProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [activeRegister, setActiveRegister] = useState<CashRegister | undefined>(() => db.getActiveCashRegister());
+  const [activeRegister, setActiveRegister] = useState<ActiveRegister | undefined>(undefined);
   const [summary, setSummary] = useState<CashSummary>(defaultSummary);
 
   const calculateSummary = useCallback((register?: CashRegister) => {
@@ -104,7 +114,11 @@ export const CashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const refreshCash = useCallback(() => {
     const reg = db.getActiveCashRegister();
-    setActiveRegister(reg);
+    setActiveRegister(reg ? {
+      ...reg,
+      openedByName: reg.openedByUserName,
+      movements: db.getCashMovements(reg.id).filter((m) => m.type === 'SANGRIA' || m.type === 'SUPRIMENTO' || m.type === 'DESPESA'),
+    } : undefined);
     calculateSummary(reg);
   }, [calculateSummary]);
 
@@ -131,12 +145,37 @@ export const CashProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return res;
   };
 
+  const addMovement = (type: 'SUPRIMENTO' | 'SANGRIA', amount: number, reason: string) => {
+    if (!activeRegister) return { success: false, error: 'Nenhum caixa aberto.' };
+    const res = db.recordCashMovement({
+      cashRegisterId: activeRegister.id, type,
+      direction: type === 'SANGRIA' ? 'OUT' : 'IN', amount, reason,
+    });
+    if (res.success) refreshCash();
+    return res;
+  };
+
   return (
     <CashContext.Provider
       value={{
         activeRegister,
         isCashOpen: !!activeRegister,
         summary,
+        drawerStats: {
+          expectedCash: summary.expectedDrawerCash,
+          initialFund: summary.initialFund,
+          salesCash: summary.totalCashSales,
+          salesPix: summary.totalPixSales,
+          salesDebit: summary.totalDebitSales,
+          salesCredit: summary.totalCreditSales,
+          salesOther: summary.totalOtherSales,
+          totalSales: summary.totalSales,
+          totalSangrias: summary.totalSangrias,
+          totalSuprimentos: summary.totalSupplements,
+        },
+        openCash: openRegister,
+        closeCash: closeRegister,
+        addMovement,
         refreshCash,
         openRegister,
         closeRegister,
