@@ -47,15 +47,30 @@ let memoryDb = null;
 let pgPool = null;
 let tableReadyPromise = null;
 
+function cleanConnectionString(value) {
+  if (typeof value !== 'string') return null;
+  // Aceita valor colado com espaços ou aspas ao redor.
+  const cleaned = value.trim().replace(/^["']+|["']+$/g, '').trim();
+  if (/^postgres(ql)?:\/\//.test(cleaned)) return cleaned;
+  // Aceita também a URI embutida em texto/aspas ao redor.
+  const match = cleaned.match(/postgres(?:ql)?:\/\/[^\s"']*pooler\.supabase\.com[^\s"']*/);
+  return match ? match[0] : null;
+}
+
 function getSupabaseDatabaseUrl() {
-  // Alias aceito porque a tela da Vercel traduzida pode salvar o nome da
-  // variável traduzido (URL_DO_BANCO_DE_DADOS_SUPABASE).
-  const raw = (
+  // À prova de nome da variável: a tela da Vercel traduzida pode salvar o
+  // nome traduzido ou outro nome qualquer. Primeiro os nomes conhecidos,
+  // depois varre todo o ambiente atrás da URI do pooler do Supabase.
+  const known = cleanConnectionString(
     process.env.SUPABASE_DATABASE_URL ||
     process.env.URL_DO_BANCO_DE_DADOS_SUPABASE
-  )?.trim();
-  if (!raw || !/^postgres(ql)?:\/\//.test(raw)) return null;
-  return raw;
+  );
+  if (known) return known;
+  for (const value of Object.values(process.env)) {
+    const found = cleanConnectionString(value);
+    if (found && found.includes('pooler.supabase.com')) return found;
+  }
+  return null;
 }
 
 function isSupabaseConfigured() {
