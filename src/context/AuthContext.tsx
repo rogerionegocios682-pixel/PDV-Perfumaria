@@ -7,8 +7,8 @@ interface AuthContextType {
   users: User[];
   sellers: Seller[];
   currentSeller: Seller | null;
-  loginAs: (user: User) => void;
-  loginAsSeller: (seller: Seller) => void;
+  login: (email: string, password: string) => { status: 'ok' | 'setup' | 'invalid'; user?: User };
+  setupPassword: (user: User, password: string) => { success: boolean; error?: string };
   canAccess: (module: string) => boolean;
   hasPermission: (permissionKey: keyof SellerPermissions) => boolean;
   refreshUsers: () => void;
@@ -20,10 +20,10 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [currentUser, setCurrentUser] = useState<User>(() => db.getCurrentUser());
+  const [currentUser, setCurrentUser] = useState<User>(() => db.getSession() || db.getCurrentUser());
   const [users, setUsers] = useState<User[]>(() => db.getUsers());
   const [sellers, setSellers] = useState<Seller[]>(() => db.getSellers());
-  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(true);
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => !!db.getSession());
 
   const refreshUsers = () => {
     setUsers(db.getUsers());
@@ -35,31 +35,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const currentSeller = currentUser?.sellerId ? db.getSellerById(currentUser.sellerId) || null : null;
 
-  const loginAs = (user: User) => {
-    db.setCurrentUser(user);
+  const finishLogin = (user: User) => {
+    db.setSession(user);
     setCurrentUser(user);
     setIsLoggedIn(true);
     db.addAuditLog('LOGIN', 'Autenticação', user.id, `Usuário ${user.name} (${user.role}) efetuou login no sistema.`);
   };
 
-  const loginAsSeller = (seller: Seller) => {
-    const sellerUser: User = {
-      id: 'usr_' + seller.id,
-      name: seller.name,
-      email: seller.email,
-      role: 'SELLER',
-      active: seller.active,
-      avatar: seller.avatar,
-      sellerId: seller.id,
-      createdAt: seller.createdAt,
-    };
-    db.setCurrentUser(sellerUser);
-    setCurrentUser(sellerUser);
-    setIsLoggedIn(true);
-    db.addAuditLog('LOGIN_VENDEDOR', 'Vendedores', seller.id, `Vendedor ${seller.name} efetuou login no PDV/Sistema.`);
+  const login = (email: string, password: string) => {
+    const res = db.verifyLogin(email, password);
+    if (res.status === 'ok') finishLogin(res.user);
+    return res.status === 'invalid' ? { status: 'invalid' as const } : { status: res.status, user: res.user };
+  };
+
+  const setupPassword = (user: User, password: string) => {
+    const res = user.sellerId
+      ? db.setSellerPasswordByEmail(user.email, password)
+      : db.setUserPassword(user.id, password);
+    if (res.success) finishLogin(user);
+    return res;
   };
 
   const logout = () => {
+    db.setSession(null);
     setIsLoggedIn(false);
     db.addAuditLog('LOGOUT', 'Autenticação', currentUser.id, `Usuário ${currentUser.name} efetuou logout.`);
   };
@@ -135,8 +133,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         users,
         sellers,
         currentSeller,
-        loginAs,
-        loginAsSeller,
+        login,
+        setupPassword,
         canAccess,
         hasPermission,
         refreshUsers,

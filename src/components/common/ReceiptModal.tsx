@@ -1,7 +1,8 @@
 import React from 'react';
-import { Printer, X, CheckCircle, Share2, Sparkles } from 'lucide-react';
+import { Printer, X, CheckCircle, Download, Sparkles } from 'lucide-react';
 import { Sale, StoreSettings } from '../../types';
 import { db } from '../../services/db';
+import { downloadSalePdf } from '../../services/pdf';
 
 interface ReceiptModalProps {
   sale: Sale | null;
@@ -14,9 +15,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClos
 
   const settings: StoreSettings = db.getSettings();
 
-  const handlePrint = () => {
-    window.print();
-  };
+  const handlePrint = () => window.print();
+  const handlePdf = () => downloadSalePdf(sale, settings);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
@@ -89,7 +89,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClos
             <div className="space-y-2">
               {sale.items.map((item, idx) => (
                 <div key={idx} className="space-y-0.5">
-                  <div className="font-semibold text-stone-900">{item.productName}</div>
+                  <div className="font-semibold text-stone-900">{item.productName}{item.size ? ` · tam. ${item.size}` : ''}{item.color ? ` · ${item.color}` : ''}</div>
                   <div className="flex justify-between text-stone-600 text-[11px]">
                     <span>
                       {item.quantity} un x R$ {item.unitPrice.toFixed(2)}
@@ -131,10 +131,17 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClos
             ))}
           </div>
 
+          {(sale.amountReceived != null || sale.change) && (
+            <div className="border-b border-dashed border-stone-300 pb-3 text-[11px] space-y-1">
+              {sale.amountReceived != null && <div className="flex justify-between"><span>Valor recebido:</span><span className="font-semibold">R$ {sale.amountReceived.toFixed(2)}</span></div>}
+              {!!sale.change && <div className="flex justify-between font-bold"><span>Troco:</span><span>R$ {sale.change.toFixed(2)}</span></div>}
+            </div>
+          )}
+
           {/* Footer message */}
           <div className="text-center pt-2 space-y-1 text-[11px] text-stone-600">
             <p className="italic">{settings.receiptFooterMessage}</p>
-            <p className="text-[10px] text-stone-400">Sistema de Gestão Perfumaria Elegance</p>
+            <p className="text-[10px] text-stone-400">Elegance Perfumaria &amp; Calçados</p>
           </div>
         </div>
 
@@ -145,6 +152,13 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClos
             className="px-4 py-2 text-sm font-semibold text-stone-600 hover:text-stone-800 hover:bg-stone-200 rounded-xl transition-colors"
           >
             Fechar
+          </button>
+          <button
+            onClick={handlePdf}
+            className="px-5 py-2 text-sm font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl shadow-md flex items-center space-x-2 transition-all"
+          >
+            <Download className="w-4 h-4" />
+            <span>Baixar PDF</span>
           </button>
           <button
             onClick={handlePrint}

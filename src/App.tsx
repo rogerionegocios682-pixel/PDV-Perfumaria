@@ -18,12 +18,13 @@ import { Audit } from './pages/Audit';
 import { Users } from './pages/Users';
 import { Sellers } from './pages/Sellers';
 import { Settings } from './pages/Settings';
+import { Login } from './pages/Login';
 
 import { ShieldAlert, ArrowLeft } from 'lucide-react';
 
 const AppContent: React.FC = () => {
-  const { canAccess, currentUser } = useAuth();
-  const [activeTab, setActiveTab] = useState<string>('dashboard');
+  const { canAccess, currentUser, isLoggedIn } = useAuth();
+  const [activeTab, setActiveTab] = useState<string>(() => (currentUser.role === 'SELLER' || currentUser.role === 'CASHIER' ? 'pos' : 'dashboard'));
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -107,8 +108,10 @@ const AppContent: React.FC = () => {
     }
   };
 
+  if (!isLoggedIn) return <Login />;
+
   return (
-    <div className="min-h-screen bg-[#faf8f5] text-stone-900 flex flex-col font-sans selection:bg-amber-500 selection:text-white">
+    <div className="min-h-screen bg-[#f7efe6] text-stone-900 flex flex-col font-sans selection:bg-amber-500 selection:text-white">
       {/* Top Application Header */}
       <Header
         onOpenSearch={() => setIsSearchOpen(true)}
@@ -128,7 +131,7 @@ const AppContent: React.FC = () => {
         />
 
         {/* Dynamic Page Container */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 min-w-0 overflow-y-auto">
+        <main className="flex-1 p-3 sm:p-6 lg:p-8 min-w-0 overflow-y-auto pb-24 md:pb-8">
           {renderCurrentView()}
         </main>
       </div>

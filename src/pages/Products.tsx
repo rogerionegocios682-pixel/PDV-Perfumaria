@@ -27,6 +27,7 @@ const CATEGORIES: ProductCategory[] = [
   'Cosméticos',
   'Cabelos',
   'Acessórios',
+  'Calçados',
   'Outros',
 ];
 
@@ -38,6 +39,11 @@ const PRODUCT_TYPES: ProductType[] = [
   'Splash',
   'Creme / Loção',
   'Spray',
+  'Tênis',
+  'Sandália',
+  'Sapato Social',
+  'Bota',
+  'Chinelo',
   'Outro',
 ];
 
@@ -75,6 +81,7 @@ export const Products: React.FC = () => {
   });
 
   const [formError, setFormError] = useState('');
+  const [sizesText, setSizesText] = useState('');
 
   const refreshList = () => {
     setProducts(db.getProducts());
@@ -136,6 +143,7 @@ export const Products: React.FC = () => {
       imageUrl: 'https://images.unsplash.com/photo-1594035910387-fea47794261f?w=400&auto=format&fit=crop&q=80',
       notes: '',
     });
+    setSizesText('');
     setFormError('');
     setIsModalOpen(true);
   };
@@ -144,6 +152,7 @@ export const Products: React.FC = () => {
   const handleOpenEdit = (product: Product) => {
     setEditingProduct(product);
     setFormData({ ...product });
+    setSizesText(product.stockBySize ? Object.entries(product.stockBySize).map(([sz, q]) => `${sz}:${q}`).join(', ') : '');
     setFormError('');
     setIsModalOpen(true);
   };
@@ -164,6 +173,18 @@ export const Products: React.FC = () => {
       return;
     }
 
+    const isShoe = formData.category === 'Calçados';
+    const stockBySize: Record<string, number> = {};
+    if (isShoe) {
+      for (const part of sizesText.split(',')) {
+        const [sz, q] = part.split(':').map((x) => x?.trim());
+        if (sz) stockBySize[sz] = Math.max(0, Number(q) || 0);
+      }
+      if (!Object.keys(stockBySize).length) {
+        setFormError('Para calçado, informe as numerações com estoque. Ex.: 36:2, 37:3, 38:4');
+        return;
+      }
+    }
     const id = editingProduct ? editingProduct.id : 'prod_' + Date.now();
     const productToSave: Product = {
       id,
@@ -173,18 +194,22 @@ export const Products: React.FC = () => {
       brand: formData.brand?.trim() || 'Importado',
       category: formData.category as ProductCategory,
       productType: formData.productType as ProductType,
-      volumeMl: formData.volumeMl?.trim() || '100ml',
-      fragrance: formData.fragrance?.trim() || 'Aromático',
+      volumeMl: isShoe ? '' : formData.volumeMl?.trim() || '100ml',
+      fragrance: isShoe ? '' : formData.fragrance?.trim() || 'Aromático',
       supplierId: formData.supplierId || suppliers[0]?.id || '',
       costPrice: Number(formData.costPrice) || 0,
       salePrice: Number(formData.salePrice) || 0,
-      currentStock: Number(formData.currentStock) || 0,
+      currentStock: isShoe ? Object.values(stockBySize).reduce((a, b) => a + b, 0) : Number(formData.currentStock) || 0,
       minStock: Number(formData.minStock) || 5,
-      unit: formData.unit || 'UN',
+      unit: isShoe ? 'PAR' : formData.unit || 'UN',
       createdAt: editingProduct ? editingProduct.createdAt : new Date().toISOString(),
       active: formData.active !== false,
       imageUrl: formData.imageUrl?.trim() || '',
       notes: formData.notes?.trim() || '',
+      model: isShoe ? formData.model?.trim() || '' : undefined,
+      color: isShoe ? formData.color?.trim() || '' : undefined,
+      sizes: isShoe ? Object.keys(stockBySize) : undefined,
+      stockBySize: isShoe ? stockBySize : undefined,
     };
 
     db.saveProduct(productToSave);
@@ -208,10 +233,10 @@ export const Products: React.FC = () => {
             <span>Gerenciamento de Catálogo</span>
           </div>
           <h1 className="text-xl sm:text-2xl font-serif font-bold text-stone-900">
-            Produtos &amp; Perfumes
+            Produtos da loja
           </h1>
           <p className="text-xs sm:text-sm text-stone-500 mt-0.5">
-            Cadastre fragrâncias, volumetrias, notas olfativas, preços e controle de estoque.
+            Cadastre perfumes e calçados com preço, numeração e estoque.
           </p>
         </div>
 
@@ -342,7 +367,7 @@ export const Products: React.FC = () => {
                             <div className="font-semibold text-stone-900 text-xs sm:text-sm leading-tight flex items-center space-x-1.5">
                               <span>{p.name}</span>
                               <span className="font-mono text-[10px] text-stone-600 bg-stone-100 px-1.5 py-0.5 rounded">
-                                {p.volumeMl}
+                                {p.category === 'Calçados' ? [p.model, p.color].filter(Boolean).join(' · ') : p.volumeMl}
                               </span>
                             </div>
                             <div className="text-[11px] text-amber-700 font-semibold">{p.brand}</div>
@@ -560,6 +585,30 @@ export const Products: React.FC = () => {
                   className="w-full px-3 py-2 border border-stone-200/80 rounded-xl focus:outline-none focus:ring-1 focus:ring-amber-500 text-xs"
                 />
               </div>
+
+              {formData.category === 'Calçados' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
+                  <div>
+                    <label className="block font-medium text-stone-700 mb-1">Modelo</label>
+                    <input type="text" placeholder="Ex.: Urban Confort" value={formData.model || ''}
+                      onChange={(e) => setFormData({ ...formData, model: e.target.value })}
+                      className="w-full px-3 py-2 border border-stone-200/80 rounded-xl bg-white text-xs" />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-stone-700 mb-1">Cor</label>
+                    <input type="text" placeholder="Ex.: Branco" value={formData.color || ''}
+                      onChange={(e) => setFormData({ ...formData, color: e.target.value })}
+                      className="w-full px-3 py-2 border border-stone-200/80 rounded-xl bg-white text-xs" />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-stone-700 mb-1">Numeração e estoque *</label>
+                    <input type="text" placeholder="36:2, 37:3, 38:4" value={sizesText}
+                      onChange={(e) => setSizesText(e.target.value)}
+                      className="w-full px-3 py-2 border border-stone-200/80 rounded-xl bg-white text-xs font-mono" />
+                    <p className="mt-1 text-[11px] text-stone-500">Formato tamanho:quantidade, separado por vírgula.</p>
+                  </div>
+                </div>
+              )}
 
               {/* Supplier */}
               <div>

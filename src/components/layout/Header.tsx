@@ -23,7 +23,7 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onNavigate, onToggleMobileMenu }) => {
-  const { currentUser, users, sellers, loginAs, loginAsSeller, logout } = useAuth();
+  const { currentUser, logout } = useAuth();
   const { isCashOpen, summary, activeRegister } = useCash();
   const [showUserDropdown, setShowUserDropdown] = useState(false);
   const [currentTime, setCurrentTime] = useState(new Date());
@@ -66,7 +66,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onNavigate, onTogg
             onClick={() => onNavigate('dashboard')}
             className="flex items-center space-x-2.5 cursor-pointer group"
           >
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-500 to-amber-700 flex items-center justify-center text-white shadow-xs group-hover:scale-105 transition-transform">
+            <div className="w-9 h-9 rounded-xl bg-[#8a4b2a] flex items-center justify-center text-white shadow-xs group-hover:scale-105 transition-transform">
               <Sparkles className="w-4 h-4 text-white" />
             </div>
             <div>
@@ -74,7 +74,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onNavigate, onTogg
                 {settings.storeName}
               </span>
               <span className="text-[10px] tracking-widest text-stone-400 font-medium uppercase hidden sm:block">
-                Gestão &amp; PDV de Alta Perfumaria
+                Perfumaria &amp; calçados
               </span>
             </div>
           </div>
@@ -167,60 +167,6 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onNavigate, onTogg
                   <div className="font-bold text-stone-900 text-sm mt-0.5 truncate">{currentUser.name}</div>
                   <div className="text-stone-500 text-[11px] truncate">{currentUser.email}</div>
                   <div className="mt-1.5">{getRoleBadge(currentUser.role)}</div>
-                </div>
-
-                {/* Switch User presets (ideal for testing all 4 roles!) */}
-                <div className="px-3.5 py-2">
-                  <div className="text-[11px] font-semibold text-amber-800 mb-1 flex items-center space-x-1">
-                    <UserCheck className="w-3.5 h-3.5 text-amber-600" />
-                    <span>Trocar de Usuário (Demonstração):</span>
-                  </div>
-                  <div className="space-y-1 mt-1.5 max-h-48 overflow-y-auto pr-1">
-                    {users.map((u) => (
-                      <button
-                        key={u.id}
-                        onClick={() => {
-                          loginAs(u);
-                          setShowUserDropdown(false);
-                        }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between transition-colors ${
-                          u.id === currentUser.id
-                            ? 'bg-amber-50 text-amber-900 font-semibold border border-amber-200/80'
-                            : 'text-stone-600 hover:bg-stone-50 hover:text-stone-900'
-                        }`}
-                      >
-                        <span className="truncate">{u.name.split(' ')[0]}</span>
-                        {getRoleBadge(u.role)}
-                      </button>
-                    ))}
-
-                    {sellers.filter((s) => s.active).length > 0 && (
-                      <>
-                        <div className="pt-2 pb-1 text-[10px] uppercase font-bold text-stone-400 tracking-wider">
-                          Vendedores Cadastrados
-                        </div>
-                        {sellers
-                          .filter((s) => s.active)
-                          .map((s) => (
-                            <button
-                              key={s.id}
-                              onClick={() => {
-                                loginAsSeller(s);
-                                setShowUserDropdown(false);
-                              }}
-                              className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between transition-colors ${
-                                currentUser.sellerId === s.id
-                                  ? 'bg-purple-50 text-purple-900 font-semibold border border-purple-200/80'
-                                  : 'text-stone-600 hover:bg-stone-50 hover:text-stone-900'
-                              }`}
-                            >
-                              <span className="truncate">{s.name.split(' ')[0]} ({s.commissionPercentage}%)</span>
-                              {getRoleBadge('SELLER')}
-                            </button>
-                          ))}
-                      </>
-                    )}
-                  </div>
                 </div>
 
                 <div className="border-t border-stone-100 pt-1 px-1">

@@ -49,8 +49,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   // Exact menu structure requested by user
   const menuItems = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'pos', label: 'PDV / Vendas', icon: ShoppingCart, highlight: true },
+    { id: 'dashboard', label: 'Início', icon: LayoutDashboard },
+    { id: 'pos', label: 'Vender (PDV)', icon: ShoppingCart, highlight: true },
     { id: 'products', label: 'Produtos', icon: Package },
     {
       id: 'stock',
@@ -233,6 +233,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
       </aside>
+
+      {/* Menu inferior no celular */}
+      <nav className="fixed bottom-0 inset-x-0 z-40 grid grid-cols-5 border-t border-[#e7d8c6] bg-[#fffaf3]/95 backdrop-blur md:hidden">
+        {menuItems.filter((i) => ['dashboard', 'pos', 'products', 'cash', 'reports'].includes(i.id)).map((item) => {
+          const Icon = item.icon;
+          const hasAccess = canAccess(item.id);
+          return (
+            <button key={item.id} disabled={!hasAccess} onClick={() => handleSelect(item.id)}
+              className={`flex flex-col items-center gap-0.5 py-2 text-[10px] font-semibold ${activeTab === item.id ? 'text-[#8a4b2a]' : 'text-stone-500'} disabled:opacity-35`}>
+              <Icon className="h-5 w-5" />
+              {item.id === 'pos' ? 'Vender' : item.label}
+            </button>
+          );
+        })}
+      </nav>
     </>
   );
 };

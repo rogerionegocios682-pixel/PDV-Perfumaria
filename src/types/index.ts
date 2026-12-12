@@ -165,6 +165,7 @@ export type ProductCategory =
   | 'Cosméticos'
   | 'Cabelos'
   | 'Acessórios'
+  | 'Calçados'
   | 'Outros';
 
 export type ProductType = 
@@ -175,6 +176,11 @@ export type ProductType =
   | 'Splash'
   | 'Creme / Loção'
   | 'Spray'
+  | 'Tênis'
+  | 'Sandália'
+  | 'Sapato Social'
+  | 'Bota'
+  | 'Chinelo'
   | 'Outro';
 
 export interface Product {
@@ -197,6 +203,11 @@ export interface Product {
   active: boolean;
   imageUrl?: string;
   notes?: string;
+  // Calçados
+  model?: string;
+  color?: string;
+  sizes?: string[];
+  stockBySize?: Record<string, number>;
 }
 
 export interface Supplier {
@@ -282,6 +293,9 @@ export interface SaleItem {
   quantity: number;
   discount: number; // discount per item or line
   total: number;
+  size?: string;
+  color?: string;
+  model?: string;
 }
 
 export interface Sale {
@@ -303,6 +317,8 @@ export interface Sale {
   discountTotal: number;
   total: number;
   payments: PaymentSplit[];
+  amountReceived?: number;
+  change?: number;
   status: 'CONCLUIDA' | 'CANCELADA';
   cancelReason?: string;
   cancelledAt?: string;

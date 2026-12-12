@@ -23,6 +23,7 @@ import { useCash } from '../context/CashContext';
 import { useAuth } from '../context/AuthContext';
 import { Product, SaleItem, PaymentMethod, PaymentSplit, Sale, Seller } from '../types';
 import { ReceiptModal } from '../components/common/ReceiptModal';
+import { downloadSalePdf } from '../services/pdf';
 import { UserCheck } from 'lucide-react';
 
 interface POSProps {
@@ -58,6 +59,8 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
 
   // Search & Barcode
   const [searchQuery, setSearchQuery] = useState('');
+  const [segment, setSegment] = useState<'TODOS' | 'PERFUMARIA' | 'CALCADOS'>('TODOS');
+  const [selectedSizes, setSelectedSizes] = useState<Record<string, string>>({});
   const [barcodeInput, setBarcodeInput] = useState('');
   const barcodeInputRef = useRef<HTMLInputElement>(null);
 
@@ -106,22 +109,41 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
   // Filtered product suggestions
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return products.filter((p) => p.active).slice(0, 12);
     return products
+      .filter((p) => p.active)
+      .filter((p) => segment === 'TODOS' || (segment === 'CALCADOS' ? p.category === 'Calçados' : p.category !== 'Calçados'))
       .filter(
         (p) =>
-          p.active &&
-          (p.name.toLowerCase().includes(q) ||
-            p.code.toLowerCase().includes(q) ||
-            p.barcode.includes(q) ||
-            p.brand.toLowerCase().includes(q) ||
-            p.fragrance.toLowerCase().includes(q))
+          !q ||
+          p.name.toLowerCase().includes(q) ||
+          p.code.toLowerCase().includes(q) ||
+          p.barcode.includes(q) ||
+          p.brand.toLowerCase().includes(q) ||
+          p.fragrance.toLowerCase().includes(q) ||
+          (p.model || '').toLowerCase().includes(q) ||
+          (p.color || '').toLowerCase().includes(q) ||
+          p.category.toLowerCase().includes(q)
       )
-      .slice(0, 12);
-  }, [searchQuery, products]);
+      .slice(0, 24);
+  }, [searchQuery, products, segment]);
 
   // Add product to cart
   const addToCart = (product: Product) => {
+    const isShoe = product.category === 'Calçados';
+    const size = isShoe
+      ? selectedSizes[product.id] || (product.sizes || []).find((sz) => (product.stockBySize?.[sz] || 0) > 0)
+      : undefined;
+    if (isShoe && !size) {
+      setErrorMessage(`Escolha uma numeração com estoque de "${product.name}".`);
+      setTimeout(() => setErrorMessage(''), 3000);
+      return;
+    }
+    const sizeStock = size ? product.stockBySize?.[size] ?? product.currentStock : product.currentStock;
+    if (sizeStock <= 0) {
+      setErrorMessage(`Tamanho ${size} de "${product.name}" está sem estoque!`);
+      setTimeout(() => setErrorMessage(''), 3000);
+      return;
+    }
     if (product.currentStock <= 0) {
       setErrorMessage(`O produto "${product.name}" está sem estoque!`);
       setTimeout(() => setErrorMessage(''), 3000);
@@ -129,15 +151,15 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
     }
 
     setCart((prev) => {
-      const existing = prev.find((item) => item.productId === product.id);
+      const existing = prev.find((item) => item.productId === product.id && item.size === size);
       if (existing) {
-        if (existing.quantity + 1 > product.currentStock) {
-          setErrorMessage(`Estoque máximo atingido para "${product.name}" (${product.currentStock} un).`);
+        if (existing.quantity + 1 > sizeStock) {
+          setErrorMessage(`Estoque máximo atingido para "${product.name}"${size ? ` tam. ${size}` : ''} (${sizeStock} un).`);
           setTimeout(() => setErrorMessage(''), 3000);
           return prev;
         }
         return prev.map((item) =>
-          item.productId === product.id
+          item.productId === product.id && item.size === size
             ? {
                 ...item,
                 quantity: item.quantity + 1,
@@ -155,6 +177,9 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
           quantity: 1,
           discount: 0,
           total: product.salePrice,
+          size,
+          color: product.color,
+          model: product.model,
         };
         return [...prev, newItem];
       }
@@ -172,22 +197,23 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
       addToCart(matched);
       setBarcodeInput('');
     } else {
-      setErrorMessage(`Código "${code}" não encontrado no catálogo de perfumes.`);
+      setErrorMessage(`Código "${code}" não encontrado no catálogo.`);
       setTimeout(() => setErrorMessage(''), 3500);
     }
   };
 
   // Update Cart Quantity
-  const updateQuantity = (productId: string, delta: number) => {
+  const updateQuantity = (productId: string, delta: number, size?: string) => {
     const prod = products.find((p) => p.id === productId);
     setCart((prev) =>
       prev
         .map((item) => {
-          if (item.productId === productId) {
+          if (item.productId === productId && item.size === size) {
             const newQty = item.quantity + delta;
             if (newQty <= 0) return null;
-            if (prod && newQty > prod.currentStock) {
-              setErrorMessage(`Estoque máximo disponível: ${prod.currentStock} unidades.`);
+            const limit = size ? prod?.stockBySize?.[size] ?? prod?.currentStock ?? 0 : prod?.currentStock ?? 0;
+            if (prod && newQty > limit) {
+              setErrorMessage(`Estoque máximo disponível: ${limit} unidades.`);
               setTimeout(() => setErrorMessage(''), 3000);
               return item;
             }
@@ -203,8 +229,8 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
     );
   };
 
-  const removeFromCart = (productId: string) => {
-    setCart((prev) => prev.filter((item) => item.productId !== productId));
+  const removeFromCart = (productId: string, size?: string) => {
+    setCart((prev) => prev.filter((item) => !(item.productId === productId && item.size === size)));
   };
 
   // Open Checkout
@@ -250,6 +276,8 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
       return;
     }
 
+    const cashPortion = paymentSplits.filter((p) => p.method === 'DINHEIRO').reduce((a, p) => a + p.amount, 0);
+    const received = cashPortion > 0 ? Math.max(tenderCashGiven, cashPortion) : undefined;
     const res = db.createSale({
       items: cart,
       payments: paymentSplits,
@@ -260,6 +288,8 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
       customerDocument,
       sellerId: selectedSellerId || undefined,
       sellerName: selectedSeller?.name || undefined,
+      amountReceived: received,
+      change: received != null ? Math.round((received - cashPortion) * 100) / 100 : undefined,
     });
 
     if (!res.success || !res.sale) {
@@ -267,7 +297,8 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
       return;
     }
 
-    // Success!
+    // Success! PDF do comprovante baixa na hora
+    try { downloadSalePdf(res.sale, db.getSettings()); } catch { /* recibo continua na tela */ }
     setCompletedSale(res.sale);
     setIsCheckoutModalOpen(false);
     setIsReceiptOpen(true);
@@ -397,11 +428,20 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
             <Search className="w-4 h-4 absolute left-3.5 top-3 text-stone-400" />
             <input
               type="text"
-              placeholder="Buscar por fragrância, perfume, marca ou código..."
+              placeholder="Buscar perfume, sapato, marca, modelo, cor ou código..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-10 pr-4 py-2.5 bg-white border border-stone-200/80 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-1 focus:ring-amber-500 shadow-xs"
             />
+          </div>
+
+          <div className="flex gap-2">
+            {([['TODOS', 'Tudo'], ['PERFUMARIA', 'Perfumaria'], ['CALCADOS', 'Calçados']] as const).map(([value, label]) => (
+              <button key={value} onClick={() => setSegment(value)}
+                className={`rounded-full px-4 py-2 text-sm font-semibold border ${segment === value ? 'bg-[#8a4b2a] text-white border-[#8a4b2a]' : 'bg-white text-stone-700 border-stone-300'}`}>
+                {label}
+              </button>
+            ))}
           </div>
 
           {/* Products Grid */}
@@ -429,7 +469,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                       </div>
                     )}
                     <span className="absolute top-1.5 right-1.5 bg-stone-900/75 backdrop-blur-xs text-stone-100 font-mono text-[10px] px-1.5 py-0.5 rounded">
-                      {p.volumeMl}
+                      {p.category === 'Calçados' ? (p.sizes?.length ? `${p.sizes[0]} ao ${p.sizes[p.sizes.length - 1]}` : 'Calçado') : p.volumeMl}
                     </span>
                   </div>
 
@@ -438,7 +478,21 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                     <div className="font-semibold text-stone-900 text-xs line-clamp-2 leading-tight h-8 mb-1">
                       {p.name}
                     </div>
-                    <div className="text-[11px] text-stone-500 truncate mb-2">{p.fragrance}</div>
+                    <div className="text-[11px] text-stone-500 truncate mb-2">{p.category === 'Calçados' ? [p.model, p.color].filter(Boolean).join(' · ') : p.fragrance}</div>
+                    {p.category === 'Calçados' && p.sizes && (
+                      <div className="mb-2 flex flex-wrap gap-1" onClick={(e) => e.stopPropagation()}>
+                        {p.sizes.map((sz) => {
+                          const qty = p.stockBySize?.[sz] || 0;
+                          const active = (selectedSizes[p.id] || p.sizes!.find((x) => (p.stockBySize?.[x] || 0) > 0)) === sz;
+                          return (
+                            <button key={sz} disabled={qty <= 0} onClick={() => setSelectedSizes((prev) => ({ ...prev, [p.id]: sz }))}
+                              className={`min-w-8 rounded-lg border px-1.5 py-1 text-[11px] font-bold ${active ? 'bg-[#8a4b2a] text-white border-[#8a4b2a]' : 'bg-white text-stone-700 border-stone-300'} disabled:opacity-35 disabled:line-through`}>
+                              {sz}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between pt-2 border-t border-stone-100">
@@ -489,17 +543,17 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                 <ShoppingCart className="w-10 h-10 text-stone-300 stroke-[1.5]" />
                 <p className="text-sm font-medium text-stone-600">Nenhum item selecionado</p>
                 <p className="text-xs text-stone-400 text-center max-w-[220px]">
-                  Bipe o código de barras ou selecione os perfumes ao lado para iniciar.
+                  Bipe o código de barras ou toque num produto ao lado para começar a venda.
                 </p>
               </div>
             ) : (
               cart.map((item) => (
                 <div
-                  key={item.productId}
+                  key={`${item.productId}-${item.size || ''}`}
                   className="p-2.5 rounded-xl border border-stone-150 bg-stone-50/30 flex items-center justify-between gap-2"
                 >
                   <div className="flex-1 min-w-0">
-                    <div className="font-medium text-stone-800 text-xs truncate">{item.productName}</div>
+                    <div className="font-medium text-stone-800 text-xs truncate">{item.productName}{item.size ? ` · tam. ${item.size}` : ''}{item.color ? ` · ${item.color}` : ''}</div>
                     <div className="text-[11px] text-stone-500 font-mono">
                       R$ {item.unitPrice.toFixed(2)} un
                     </div>
@@ -508,14 +562,14 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                   {/* Quantity controls */}
                   <div className="flex items-center space-x-1.5 bg-white border border-stone-200 rounded-lg p-0.5 shrink-0">
                     <button
-                      onClick={() => updateQuantity(item.productId, -1)}
+                      onClick={() => updateQuantity(item.productId, -1, item.size)}
                       className="p-1 hover:bg-stone-100 rounded text-stone-600"
                     >
                       <Minus className="w-3 h-3" />
                     </button>
                     <span className="font-semibold text-xs px-1 font-mono">{item.quantity}</span>
                     <button
-                      onClick={() => updateQuantity(item.productId, 1)}
+                      onClick={() => updateQuantity(item.productId, 1, item.size)}
                       className="p-1 hover:bg-stone-100 rounded text-stone-600"
                     >
                       <Plus className="w-3 h-3" />
@@ -528,7 +582,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                       R$ {item.total.toFixed(2)}
                     </div>
                     <button
-                      onClick={() => removeFromCart(item.productId)}
+                      onClick={() => removeFromCart(item.productId, item.size)}
                       className="text-stone-300 hover:text-rose-500 p-0.5 transition-colors"
                       title="Remover item"
                     >
@@ -735,6 +789,20 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                 </div>
               </div>
 
+              {paymentSplits.some((p) => p.method === 'DINHEIRO') && (
+                <div className="flex items-center justify-between gap-3 rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-3 text-xs">
+                  <span className="font-semibold text-amber-900">Valor recebido em dinheiro</span>
+                  <span className="flex items-center gap-2">
+                    <input type="number" step="0.01" min="0" value={tenderCashGiven || ''}
+                      onChange={(e) => setTenderCashGiven(Number(e.target.value))}
+                      className="w-28 rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-right font-mono font-bold" />
+                    <span className="font-mono font-bold text-amber-900">
+                      Troco: R$ {Math.max(0, tenderCashGiven - paymentSplits.filter((p) => p.method === 'DINHEIRO').reduce((a, p) => a + p.amount, 0)).toFixed(2)}
+                    </span>
+                  </span>
+                </div>
+              )}
+
               {/* Quick Fill Buttons */}
               <div className="flex flex-wrap gap-1.5 text-xs">
                 <button
@@ -776,7 +844,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                   className="w-2/3 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-stone-200 disabled:text-stone-400 text-white font-semibold text-xs sm:text-sm rounded-xl shadow-xs transition-all flex items-center justify-center space-x-2"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Confirmar e Emitir Cupom</span>
+                  <span>Confirmar venda e gerar PDF</span>
                 </button>
               </div>
             </div>

@@ -1,1 +1,27 @@
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Inter:wght@400;500;600;700;800&display=swap');
 @import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-system, system-ui, sans-serif;
+  --font-serif: "Fraunces", Georgia, serif;
+  /* Paleta de loja real: couro, terracota e creme (substitui o âmbar genérico) */
+  --color-amber-50: #fbf3e7;
+  --color-amber-100: #f6e3cb;
+  --color-amber-200: #ecc9a3;
+  --color-amber-300: #dda976;
+  --color-amber-400: #c9844c;
+  --color-amber-500: #b06835;
+  --color-amber-600: #8a4b2a;
+  --color-amber-700: #74401f;
+  --color-amber-800: #5d341c;
+  --color-amber-900: #472818;
+}
+
+html { -webkit-text-size-adjust: 100%; }
+body { background: #f7efe6; }
+button, select, input { touch-action: manipulation; }
+@media (max-width: 640px) {
+  input, select, textarea { font-size: 16px !important; } /* evita zoom automático no celular */
+}
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #d8c3ab; border-radius: 8px; }
