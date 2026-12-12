@@ -313,6 +313,9 @@ export interface Sale {
   userName: string;
   sellerId?: string;
   sellerName?: string;
+  /** Pedido do Catálogo Digital que originou esta venda (retirada paga). */
+  catalogOrderId?: string;
+  catalogOrderNumber?: string;
   commissionPercentage?: number;
   commissionAmount?: number;
   storeId?: string;
@@ -421,3 +424,85 @@ export interface StoreSettings {
   /** Logomarca da loja (data URL JPEG otimizada). Sem ela, usa a marca Herculano. */
   logoDataUrl?: string;
 }
+
+// ---------------------------------------------------------------------------
+// Catálogo Digital — pedidos para retirada na loja (pagamento presencial)
+// ---------------------------------------------------------------------------
+export type CatalogOrderStatus =
+  | 'AGUARDANDO_CONFIRMACAO'
+  | 'CONFIRMADO'
+  | 'EM_SEPARACAO'
+  | 'PRONTO_RETIRADA'
+  | 'RETIRADO'
+  | 'CANCELADO';
+
+export const CATALOG_ORDER_STATUS_LABELS: Record<CatalogOrderStatus, string> = {
+  AGUARDANDO_CONFIRMACAO: 'Aguardando confirmação',
+  CONFIRMADO: 'Confirmado',
+  EM_SEPARACAO: 'Em separação',
+  PRONTO_RETIRADA: 'Pronto para retirada',
+  RETIRADO: 'Retirado',
+  CANCELADO: 'Cancelado',
+};
+
+export interface PickupLocation {
+  id: string;
+  name: string;
+  address: string;
+  neighborhood?: string;
+  city?: string;
+  reference?: string;
+  active: boolean;
+}
+
+export interface CatalogOrderItem {
+  productId: string;
+  productName: string;
+  code?: string;
+  category?: string;
+  size?: string;
+  color?: string;
+  unitPrice: number;
+  quantity: number;
+  total: number;
+}
+
+export interface CatalogOrder {
+  id: string;
+  number: string; // ex.: PED-0001
+  customerName: string;
+  customerPhone: string;
+  notes?: string;
+  pickupLocationId: string;
+  pickupLocationName: string;
+  pickupAddress?: string;
+  pickupReference?: string;
+  items: CatalogOrderItem[];
+  total: number;
+  status: CatalogOrderStatus;
+  paymentStatus: 'PENDENTE' | 'PAGO';
+  paymentMethod?: PaymentMethod;
+  saleId?: string;
+  saleNumber?: number;
+  clientOrderKey?: string;
+  createdAt: string;
+  updatedAt: string;
+  statusHistory?: { status: CatalogOrderStatus; at: string; by?: string }[];
+}
+
+export interface CatalogConfig {
+  enabled: boolean;
+  /** Token opaco do link público (só dentro da loja; nunca exposto na API pública). */
+  token: string;
+  pickupLocations: PickupLocation[];
+  orders: CatalogOrder[];
+  nextOrderNumber: number;
+}
+
+export const EMPTY_CATALOG: CatalogConfig = {
+  enabled: false,
+  token: '',
+  pickupLocations: [],
+  orders: [],
+  nextOrderNumber: 1,
+};

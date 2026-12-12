@@ -20,6 +20,8 @@ import { Sellers } from './pages/Sellers';
 import { Settings } from './pages/Settings';
 import { Login } from './pages/Login';
 import { MasterPanel } from './pages/MasterPanel';
+import { Catalog } from './pages/Catalog';
+import { PublicCatalog } from './pages/PublicCatalog';
 
 import { ShieldAlert, ArrowLeft } from 'lucide-react';
 
@@ -94,6 +96,8 @@ const AppContent: React.FC = () => {
         return <Suppliers />;
       case 'cash':
         return <Cash />;
+      case 'catalog':
+        return <Catalog />;
       case 'reports':
         return <Reports />;
       case 'audit':
@@ -152,6 +156,10 @@ const AppContent: React.FC = () => {
 };
 
 export default function App() {
+  // Catálogo Digital público: /catalogo/<token> abre sem login e sem
+  // acesso a nenhuma área administrativa.
+  const catalogMatch = /^\/catalogo\/([^/]+)\/?$/.exec(window.location.pathname);
+  if (catalogMatch) return <PublicCatalog token={decodeURIComponent(catalogMatch[1])} />;
   return (
     <AuthProvider>
       <CashProvider>
