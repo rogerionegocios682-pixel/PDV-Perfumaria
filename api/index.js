@@ -49,12 +49,128 @@ let tableReadyPromise = null;
 
 function cleanConnectionString(value) {
   if (typeof value !== 'string') return null;
-  // Aceita valor colado com espaços ou aspas ao redor.
-  const cleaned = value.trim().replace(/^["']+|["']+$/g, '').trim();
-  if (/^postgres(ql)?:\/\//.test(cleaned)) return cleaned;
+  // Aceita valor colado com espaços, aspas ao redor ou como linha de .env
+  // (NOME=postgresql://...). Não corta a senha se ela tiver espaços ou
+  // caracteres especiais: quando o valor inteiro é a URI, usa ele inteiro.
+  let cleaned = value.trim().replace(/^["']+|["']+$/g, '').trim();
+  const envLine = cleaned.match(/^[A-Za-z_][A-Za-z0-9_]*\s*=\s*(.+)$/s);
+  if (envLine && /postgres(?:ql)?:\/\//.test(envLine[1])) {
+    cleaned = envLine[1].trim().replace(/^["']+|["']+$/g, '').trim();
+  }
+  if (/^postgres(ql)?:\/\//.test(cleaned)) return cleaned.replace(/;$/, '');
   // Aceita também a URI embutida em texto/aspas ao redor.
   const match = cleaned.match(/postgres(?:ql)?:\/\/[^\s"']*pooler\.supabase\.com[^\s"']*/);
-  return match ? match[0] : null;
+  return match ? match[0].replace(/;$/, '') : null;
+}
+
+function hasUnreplacedPasswordPlaceholder(value) {
+  return typeof value === 'string' &&
+    /\[\s*YOUR[-\s_]*(?:DATABASE[-\s_]*)?PASSWORD\s*\]/i.test(value);
+}
+
+function safeDecodeURIComponent(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+// Parse manual da URI: o último "@" separa usuário/senha do host, então a
+// senha pode conter @, #, ?, /, : e outros caracteres especiais sem
+// codificação. Usuário e senha são recodificados com encodeURIComponent
+// antes de entregar ao pg (que, sem isso, rejeita ou lê a senha errada).
+function normalizeConnectionString(value) {
+  const cleaned = cleanConnectionString(value);
+  if (!cleaned) return null;
+  const match = /^(postgres(?:ql)?):\/\/(.*)$/s.exec(cleaned);
+  if (!match) return cleaned;
+  const [, protocol, rest] = match;
+  const at = rest.lastIndexOf('@');
+  if (at < 0) return cleaned;
+  const userinfo = rest.slice(0, at);
+  const hostinfo = rest.slice(at + 1);
+  const colon = userinfo.indexOf(':');
+  const user = colon >= 0 ? userinfo.slice(0, colon) : userinfo;
+  const password = colon >= 0 ? userinfo.slice(colon + 1) : null;
+
+  const hostEnd = hostinfo.search(/[/?#]/);
+  const hostPort = hostEnd >= 0 ? hostinfo.slice(0, hostEnd) : hostinfo;
+  const tail = hostEnd >= 0 ? hostinfo.slice(hostEnd) : '';
+  let database = '';
+  let query = '';
+  if (tail.startsWith('/')) {
+    const queryStart = tail.search(/[?#]/);
+    database = queryStart >= 0 ? tail.slice(1, queryStart) : tail.slice(1);
+    query = queryStart >= 0 && tail[queryStart] === '?' ? tail.slice(queryStart + 1).split('#')[0] : '';
+  } else if (tail.startsWith('?')) {
+    query = tail.slice(1).split('#')[0];
+  }
+  // sslmode na URI brigaria com o ssl configurado no Pool; remove só ele.
+  const params = new URLSearchParams(query);
+  params.delete('sslmode');
+  const queryString = params.toString();
+
+  const auth = password === null
+    ? encodeURIComponent(safeDecodeURIComponent(user))
+    : `${encodeURIComponent(safeDecodeURIComponent(user))}:${encodeURIComponent(safeDecodeURIComponent(password))}`;
+  const pathPart = database ? `/${encodeURIComponent(safeDecodeURIComponent(database))}` : '';
+  return `${protocol}://${auth}@${hostPort}${pathPart}${queryString ? `?${queryString}` : ''}`;
+}
+
+const DATABASE_ERROR_MESSAGES = {
+  senha_nao_trocada: 'A senha do banco não foi trocada no endereço colado na Vercel: ainda está o texto de exemplo do Supabase no lugar da senha.',
+  autenticacao_recusada: 'O Supabase recusou o login do banco: a senha dentro do endereço está errada ou o usuário do endereço não confere.',
+  host_nao_encontrado: 'O endereço do banco aponta para um servidor que não foi encontrado.',
+  timeout: 'A conexão com o banco demorou demais e estourou o tempo limite.',
+  ssl: 'Falha na conexão segura (SSL) com o banco.',
+  conexao_recusada: 'O servidor do banco recusou a conexão.',
+  endereco_invalido: 'O endereço do banco colado na Vercel está incompleto ou inválido.',
+  outro: 'Erro ao conectar no banco compartilhado.',
+};
+
+function sanitizeErrorCode(code) {
+  if (typeof code !== 'string' && typeof code !== 'number') return null;
+  const cleaned = String(code).replace(/[^A-Za-z0-9_]/g, '').slice(0, 32);
+  return cleaned || null;
+}
+
+// Categoria do erro sem expor segredo: nunca devolve a mensagem crua do
+// pg/Node (que pode conter pedaços do endereço), só categoria + código.
+function databaseErrorInfo(err, rawConnectionString) {
+  const raw = rawConnectionString ?? getSupabaseDatabaseUrl();
+  if (hasUnreplacedPasswordPlaceholder(raw)) {
+    return { categoria: 'senha_nao_trocada', codigoErro: null };
+  }
+  if (err && typeof err === 'object' && err.categoria && DATABASE_ERROR_MESSAGES[err.categoria]) {
+    return { categoria: err.categoria, codigoErro: sanitizeErrorCode(err.codigoErro ?? err.code) };
+  }
+  const code = sanitizeErrorCode(err?.code);
+  const message = String(err?.message || err || '').toLowerCase();
+  let categoria = 'outro';
+  if (code === '28P01' || code === '28000' || code === '42501' ||
+      /password authentication|authentication failed|tenant or user not found|user not found|no pg_hba|role .* does not exist/.test(message)) {
+    categoria = 'autenticacao_recusada';
+  } else if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || /getaddrinfo|name or service not known|nodename nor servname/.test(message)) {
+    categoria = 'host_nao_encontrado';
+  } else if (code === 'ETIMEDOUT' || code === 'ESOCKETTIMEDOUT' || /timeout|timed out/.test(message)) {
+    categoria = 'timeout';
+  } else if (/ssl|tls|certificate|self[-\s]signed|unable to verify/.test(message) || /^ERR_TLS/.test(code || '')) {
+    categoria = 'ssl';
+  } else if (code === 'ECONNREFUSED' || /econnrefused|connection refused/.test(message)) {
+    categoria = 'conexao_recusada';
+  } else if (/invalid connection string|invalid url|invalid port|unsupported.*protocol|missing.*host/.test(message)) {
+    categoria = 'endereco_invalido';
+  }
+  return { categoria, codigoErro: code };
+}
+
+function wrapDatabaseError(err) {
+  const info = databaseErrorInfo(err);
+  const wrapped = new Error(DATABASE_ERROR_MESSAGES[info.categoria]);
+  wrapped.categoria = info.categoria;
+  wrapped.codigoErro = info.codigoErro;
+  return wrapped;
 }
 
 function getSupabaseDatabaseUrl() {
@@ -68,7 +184,7 @@ function getSupabaseDatabaseUrl() {
   if (known) return known;
   for (const value of Object.values(process.env)) {
     const found = cleanConnectionString(value);
-    if (found && found.includes('pooler.supabase.com')) return found;
+    if (found && /supabase\.(com|co)/.test(found)) return found;
   }
   return null;
 }
@@ -101,15 +217,19 @@ function getDatabaseBackendInfo() {
     backend: 'supabase',
     tabela: resolveStateTable(),
     revisao: currentRevision(),
-    ...(lastPersistError ? { erroPersistencia: lastPersistError } : {}),
+    ...(lastPersistError ? { erroPersistencia: lastPersistError.categoria, ...(lastPersistError.codigoErro ? { codigoErro: lastPersistError.codigoErro } : {}) } : {}),
   };
 }
 
 async function getPgPool() {
   if (pgPool) return pgPool;
+  const rawConnectionString = getSupabaseDatabaseUrl();
+  if (hasUnreplacedPasswordPlaceholder(rawConnectionString)) {
+    throw wrapDatabaseError(new Error('senha_nao_trocada'));
+  }
   const { default: pg } = await import('pg');
-  const connectionString = getSupabaseDatabaseUrl();
-  const isLocal = /@(localhost|127\.0\.0\.1)([:/]|$)/.test(connectionString);
+  const connectionString = normalizeConnectionString(rawConnectionString);
+  const isLocal = /@(localhost|127\.0\.0\.1)([:/]|$)/.test(connectionString || '');
   pgPool = new pg.Pool({
     connectionString,
     // O pooler do Supabase exige SSL; a verificação da cadeia é relaxada
@@ -119,7 +239,10 @@ async function getPgPool() {
     idleTimeoutMillis: 10_000,
     connectionTimeoutMillis: 10_000,
   });
-  pgPool.on('error', (err) => console.error('[PDV] Erro no pool do Supabase:', err.message));
+  pgPool.on('error', (err) => {
+    const info = databaseErrorInfo(err);
+    console.error('[PDV] Erro no pool do Supabase:', info.categoria, info.codigoErro || '');
+  });
   return pgPool;
 }
 
@@ -137,7 +260,7 @@ async function ensureStateTable() {
       );
     })().catch((err) => {
       tableReadyPromise = null;
-      throw new Error(`Falha ao preparar a tabela no Supabase: ${err.message}. Confira a SUPABASE_DATABASE_URL (connection string do pooler).`);
+      throw wrapDatabaseError(err);
     });
   }
   return tableReadyPromise;
@@ -196,7 +319,7 @@ async function ensureDatabaseLoaded() {
       `SELECT data, revision FROM ${resolveStateTable()} WHERE id = 1`
     ));
   } catch (err) {
-    throw new Error(`Falha ao ler o Supabase: ${err.message}. Confira a SUPABASE_DATABASE_URL (connection string do pooler).`);
+    throw wrapDatabaseError(err);
   }
   if (rows.length === 0) {
     memoryDb = getSeedDatabase();
@@ -215,12 +338,16 @@ async function readRevisionOnly() {
     return currentRevision();
   }
   await persistChain;
-  await ensureStateTable();
-  const pool = await getPgPool();
-  const { rows } = await pool.query(
-    `SELECT revision FROM ${resolveStateTable()} WHERE id = 1`
-  );
-  pgRevision = rows.length ? Number(rows[0].revision) || 0 : 0;
+  try {
+    await ensureStateTable();
+    const pool = await getPgPool();
+    const { rows } = await pool.query(
+      `SELECT revision FROM ${resolveStateTable()} WHERE id = 1`
+    );
+    pgRevision = rows.length ? Number(rows[0].revision) || 0 : 0;
+  } catch (err) {
+    throw wrapDatabaseError(err);
+  }
   return currentRevision();
 }
 
@@ -249,15 +376,18 @@ function queuePersist(snapshot) {
       lastPersistError = null;
     })
     .catch((err) => {
-      lastPersistError = err instanceof Error ? err.message : String(err);
-      console.error('[PDV] Erro ao persistir:', err);
+      lastPersistError = databaseErrorInfo(err);
+      console.error('[PDV] Erro ao persistir:', lastPersistError.categoria, lastPersistError.codigoErro || '');
     });
 }
 
 async function flushDatabaseWrites() {
   await persistChain;
   if (lastPersistError) {
-    throw new Error(`Falha ao persistir dados: ${lastPersistError}`);
+    const wrapped = new Error(DATABASE_ERROR_MESSAGES[lastPersistError.categoria] || DATABASE_ERROR_MESSAGES.outro);
+    wrapped.categoria = lastPersistError.categoria;
+    wrapped.codigoErro = lastPersistError.codigoErro;
+    throw wrapped;
   }
 }
 
@@ -548,14 +678,40 @@ async function requireMasterAuth(req) {
 // ---------------------------------------------------------------------------
 // Handlers — autenticação
 // ---------------------------------------------------------------------------
+// Health nunca retorna 500: se o banco estiver configurado mas inacessível,
+// responde 200 com backend "erro" e a categoria do erro (sem segredo), para
+// dar para diagnosticar de fora sem derrubar a função.
 async function handleHealth(req, res) {
-  await readRevisionOnly();
-  let masterDefinido = false;
-  if (!isSupabaseConfigured()) {
-    const db = await ensureDatabaseLoaded();
-    masterDefinido = !!db.master;
+  try {
+    const timeout = new Promise((_, reject) => {
+      const timer = setTimeout(() => {
+        const err = new Error('timeout');
+        err.code = 'ETIMEDOUT';
+        reject(err);
+      }, 12_000);
+      if (typeof timer.unref === 'function') timer.unref();
+    });
+    await Promise.race([readRevisionOnly(), timeout]);
+    let masterDefinido = false;
+    if (!isSupabaseConfigured()) {
+      const db = await ensureDatabaseLoaded();
+      masterDefinido = !!db.master;
+    }
+    sendJson(res, 200, { status: 'ok', ...getDatabaseBackendInfo(), ...(isSupabaseConfigured() ? {} : { masterDefinido }) });
+  } catch (err) {
+    const info = databaseErrorInfo(err);
+    console.error('[PDV] Health com erro de banco:', info.categoria, info.codigoErro || '');
+    sendJson(res, 200, {
+      status: 'erro',
+      backend: 'erro',
+      tabela: resolveStateTable(),
+      revisao: pgRevision,
+      categoria: info.categoria,
+      categoriaErro: info.categoria,
+      ...(info.codigoErro ? { codigoErro: info.codigoErro } : {}),
+      aviso: DATABASE_ERROR_MESSAGES[info.categoria] || DATABASE_ERROR_MESSAGES.outro,
+    });
   }
-  sendJson(res, 200, { status: 'ok', ...getDatabaseBackendInfo(), ...(isSupabaseConfigured() ? {} : { masterDefinido }) });
 }
 
 async function handleMasterStatus(req, res) {
@@ -851,29 +1007,48 @@ export default async function handler(req, res) {
     if (pathname.startsWith('/api')) pathname = pathname.slice(4) || '/';
     const body = req.method === 'POST' ? await readBody(req) : {};
 
-    if (req.method === 'GET' && pathname === '/health') return handleHealth(req, res);
-    if (req.method === 'GET' && pathname === '/auth/master-status') return handleMasterStatus(req, res);
-    if (req.method === 'POST' && pathname === '/auth/setup-master') return handleSetupMaster(req, res, body);
-    if (req.method === 'POST' && pathname === '/auth/master-login') return handleMasterLogin(req, res, body);
-    if (req.method === 'POST' && pathname === '/auth/master-change-password') return handleMasterChangePassword(req, res, body);
-    if (req.method === 'POST' && pathname === '/auth/register') return handleRegister(req, res, body);
-    if (req.method === 'POST' && pathname === '/auth/login') return handleLogin(req, res, body);
-    if (req.method === 'POST' && pathname === '/auth/request-recovery') return handleRequestRecovery(req, res, body);
-    if (req.method === 'POST' && pathname === '/auth/reset-password') return handleResetPassword(req, res, body);
-    if (req.method === 'GET' && pathname === '/state') return handleGetState(req, res);
-    if (req.method === 'GET' && pathname === '/state/check') return handleCheckState(req, res);
-    if (req.method === 'POST' && pathname === '/state') return handlePostState(req, res, body);
-    if (req.method === 'GET' && pathname === '/master/lojas') return handleMasterLojas(req, res);
+    if (req.method === 'GET' && pathname === '/health') return await handleHealth(req, res);
+    if (req.method === 'GET' && pathname === '/auth/master-status') return await handleMasterStatus(req, res);
+    if (req.method === 'POST' && pathname === '/auth/setup-master') return await handleSetupMaster(req, res, body);
+    if (req.method === 'POST' && pathname === '/auth/master-login') return await handleMasterLogin(req, res, body);
+    if (req.method === 'POST' && pathname === '/auth/master-change-password') return await handleMasterChangePassword(req, res, body);
+    if (req.method === 'POST' && pathname === '/auth/register') return await handleRegister(req, res, body);
+    if (req.method === 'POST' && pathname === '/auth/login') return await handleLogin(req, res, body);
+    if (req.method === 'POST' && pathname === '/auth/request-recovery') return await handleRequestRecovery(req, res, body);
+    if (req.method === 'POST' && pathname === '/auth/reset-password') return await handleResetPassword(req, res, body);
+    if (req.method === 'GET' && pathname === '/state') return await handleGetState(req, res);
+    if (req.method === 'GET' && pathname === '/state/check') return await handleCheckState(req, res);
+    if (req.method === 'POST' && pathname === '/state') return await handlePostState(req, res, body);
+    if (req.method === 'GET' && pathname === '/master/lojas') return await handleMasterLojas(req, res);
     const statusMatch = /^\/master\/lojas\/([^/]+)\/status$/.exec(pathname);
     if (req.method === 'POST' && statusMatch) {
-      return handleMasterLojaStatus(req, res, body, decodeURIComponent(statusMatch[1]));
+      return await handleMasterLojaStatus(req, res, body, decodeURIComponent(statusMatch[1]));
     }
 
     return sendJson(res, 404, { error: 'Rota não encontrada.' });
   } catch (err) {
-    console.error('[PDV] Erro na requisição:', err);
     if (!res.writableEnded) {
-      sendJson(res, 500, { error: err instanceof Error ? err.message : 'Erro interno.' });
+      if (err && typeof err === 'object' && err.categoria) {
+        const info = databaseErrorInfo(err);
+        console.error('[PDV] Erro de banco na requisição:', info.categoria, info.codigoErro || '');
+        sendJson(res, 503, {
+          error: DATABASE_ERROR_MESSAGES[info.categoria] || DATABASE_ERROR_MESSAGES.outro,
+          categoria: info.categoria,
+          categoriaErro: info.categoria,
+          ...(info.codigoErro ? { codigoErro: info.codigoErro } : {}),
+        });
+      } else {
+        console.error('[PDV] Erro na requisição:', err instanceof Error ? err.message : 'erro desconhecido');
+        sendJson(res, 500, { error: 'Erro interno.' });
+      }
     }
   }
 }
+
+// Exportado só para testes (não é rota).
+export const __test__ = {
+  cleanConnectionString,
+  normalizeConnectionString,
+  hasUnreplacedPasswordPlaceholder,
+  databaseErrorInfo,
+};
