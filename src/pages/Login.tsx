@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Mail, Eye, EyeOff, Footprints, Sparkles, ArrowRight, ArrowLeft, Store, ShieldCheck, KeyRound, UserPlus, Phone, User as UserIcon } from 'lucide-react';
+import { Lock, Mail, Eye, EyeOff, Wallet, Package, BarChart3, Receipt, ArrowRight, ArrowLeft, Store, ShieldCheck, KeyRound, UserPlus, Phone, User as UserIcon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
 import { BrandMark } from '../components/common/BrandLogo';
@@ -146,16 +146,61 @@ export const Login: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#f7efe6] text-stone-900 grid lg:grid-cols-2">
-      <section className="relative hidden lg:block overflow-hidden">
-        <img src="https://images.unsplash.com/photo-1441986300917-64674bd600d8?w=1400&auto=format&fit=crop&q=80" alt="Interior de loja" className="absolute inset-0 h-full w-full object-cover" />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#2d1a12]/90 via-[#2d1a12]/35 to-transparent" />
-        <div className="absolute bottom-0 p-10 text-[#fff7ec]">
-          <p className="text-sm tracking-[0.25em] uppercase text-amber-200">Perfumaria &amp; calçados</p>
-          <h1 className="font-serif text-5xl leading-tight mt-3">Sua loja, do balcão ao fechamento do caixa.</h1>
-          <p className="mt-4 max-w-md text-[#f3e2cf]">Venda perfume e sapato, gere o comprovante em PDF e feche o dia com o relatório na mão.</p>
-          <div className="mt-6 flex gap-3 text-sm">
-            <span className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1.5"><Sparkles className="h-4 w-4" /> Fragrâncias</span>
-            <span className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1.5"><Footprints className="h-4 w-4" /> Numeração 34 ao 44</span>
+      <section className="relative hidden lg:flex overflow-hidden bg-gradient-to-br from-[#3d2012] via-[#5c3420] to-[#8a4b2a] text-[#fff7ec]">
+        <div aria-hidden className="absolute -right-32 -top-32 h-96 w-96 rounded-full bg-[#d9a441]/20 blur-3xl" />
+        <div aria-hidden className="absolute -left-40 bottom-0 h-96 w-96 rounded-full bg-[#fff7ec]/10 blur-3xl" />
+        <div aria-hidden className="absolute inset-0 opacity-[0.07]" style={{ backgroundImage: 'radial-gradient(circle at 1px 1px, #fff7ec 1px, transparent 0)', backgroundSize: '28px 28px' }} />
+        <div className="relative flex w-full flex-col justify-between p-10 xl:p-14">
+          <div className="flex items-center gap-4">
+            <BrandMark className="h-16 w-16 shrink-0 drop-shadow-[0_16px_32px_rgba(0,0,0,0.35)]" />
+            <div className="leading-tight">
+              <p className="font-serif text-3xl font-bold">PDV Gestão</p>
+              <p className="text-xs font-bold uppercase tracking-[0.3em] text-[#d9a441]">Herculano Gestor</p>
+            </div>
+          </div>
+
+          <div className="mx-auto w-full max-w-lg rounded-[28px] border border-white/15 bg-[#fffaf3] p-6 text-stone-900 shadow-[0_32px_80px_rgba(0,0,0,0.35)]">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-[0.22em] text-[#8a4b2a]">Balcão de vendas</p>
+                <p className="mt-1 font-serif text-2xl font-bold">Caixa aberto</p>
+              </div>
+              <span className="inline-flex items-center gap-2 rounded-full bg-emerald-50 px-3 py-1.5 text-sm font-semibold text-emerald-700">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" /> Operando
+              </span>
+            </div>
+            <div className="mt-6 grid grid-cols-3 gap-3 text-center">
+              <div className="rounded-2xl bg-[#f7efe6] px-2 py-4">
+                <Wallet className="mx-auto h-6 w-6 text-[#8a4b2a]" />
+                <p className="mt-2 text-sm font-semibold">Caixa</p>
+                <p className="text-xs text-stone-500">Abertura e fechamento</p>
+              </div>
+              <div className="rounded-2xl bg-[#f7efe6] px-2 py-4">
+                <Package className="mx-auto h-6 w-6 text-[#8a4b2a]" />
+                <p className="mt-2 text-sm font-semibold">Estoque</p>
+                <p className="text-xs text-stone-500">Produtos sob controle</p>
+              </div>
+              <div className="rounded-2xl bg-[#f7efe6] px-2 py-4">
+                <BarChart3 className="mx-auto h-6 w-6 text-[#8a4b2a]" />
+                <p className="mt-2 text-sm font-semibold">Relatórios</p>
+                <p className="text-xs text-stone-500">Vendas do dia</p>
+              </div>
+            </div>
+            <div className="mt-4 flex items-center gap-3 rounded-2xl border border-[#e7d8c6] px-4 py-3">
+              <Receipt className="h-6 w-6 shrink-0 text-[#8a4b2a]" />
+              <p className="text-sm"><span className="font-semibold">Comprovante em PDF</span> <span className="text-stone-500">a cada venda, com a marca da sua loja.</span></p>
+            </div>
+          </div>
+
+          <div>
+            <p className="text-sm tracking-[0.25em] uppercase text-amber-200">Para lojas de todos os segmentos</p>
+            <h1 className="font-serif text-5xl leading-tight mt-3">Sua loja, do balcão ao fechamento do caixa.</h1>
+            <p className="mt-4 max-w-md text-[#f3e2cf]">Venda, controle o estoque, gere o comprovante em PDF e feche o dia com o relatório na mão.</p>
+            <div className="mt-6 flex flex-wrap gap-3 text-sm">
+              <span className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1.5"><Wallet className="h-4 w-4" /> Caixa</span>
+              <span className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1.5"><Package className="h-4 w-4" /> Estoque</span>
+              <span className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1.5"><BarChart3 className="h-4 w-4" /> Relatórios</span>
+            </div>
           </div>
         </div>
       </section>
@@ -213,7 +258,7 @@ export const Login: React.FC = () => {
               <label className={`${labelCls} mt-6`}>Nome da loja
                 <span className="relative mt-1.5 block">
                   <Store className="absolute left-3 top-3.5 h-4 w-4 text-stone-400" />
-                  <input value={nomeLoja} onChange={(e) => setNomeLoja(e.target.value)} required placeholder="Ex.: Elegance Perfumaria & Calçados" className={inputCls} />
+                  <input value={nomeLoja} onChange={(e) => setNomeLoja(e.target.value)} required placeholder="Ex.: Minha Loja" className={inputCls} />
                 </span>
               </label>
               <label className={`${labelCls} mt-4`}>Seu nome (responsável pela loja)
