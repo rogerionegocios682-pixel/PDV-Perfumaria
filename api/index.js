@@ -48,7 +48,12 @@ let pgPool = null;
 let tableReadyPromise = null;
 
 function getSupabaseDatabaseUrl() {
-  const raw = process.env.SUPABASE_DATABASE_URL?.trim();
+  // Alias aceito porque a tela da Vercel traduzida pode salvar o nome da
+  // variável traduzido (URL_DO_BANCO_DE_DADOS_SUPABASE).
+  const raw = (
+    process.env.SUPABASE_DATABASE_URL ||
+    process.env.URL_DO_BANCO_DE_DADOS_SUPABASE
+  )?.trim();
   if (!raw || !/^postgres(ql)?:\/\//.test(raw)) return null;
   return raw;
 }
