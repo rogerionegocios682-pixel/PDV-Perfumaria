@@ -31,7 +31,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { db } from '../services/db';
-import { Seller, SellerPermissions, SellerCommission, DEFAULT_SELLER_PERMISSIONS } from '../types';
+import { Seller, SellerCommission, DEFAULT_SELLER_PERMISSIONS } from '../types';
+import { PermissionsEditor } from '../components/common/PermissionsEditor';
+import { PermissionOverrides, legacySellerToOverrides, suggestedDiscountLimit } from '../services/permissions';
 
 export const Sellers: React.FC = () => {
   const { currentUser, refreshSellers } = useAuth();
@@ -69,6 +71,8 @@ export const Sellers: React.FC = () => {
     active: true,
     notes: '',
     permissions: { ...DEFAULT_SELLER_PERMISSIONS },
+    customPermissions: {} as PermissionOverrides,
+    discountLimitPercent: suggestedDiscountLimit('SELLER') as number | null,
   });
 
   // Password change state
@@ -187,6 +191,8 @@ export const Sellers: React.FC = () => {
       active: true,
       notes: '',
       permissions: { ...DEFAULT_SELLER_PERMISSIONS },
+      customPermissions: {} as PermissionOverrides,
+      discountLimitPercent: suggestedDiscountLimit('SELLER') as number | null,
     });
     setIsFormModalOpen(true);
   };
@@ -205,6 +211,8 @@ export const Sellers: React.FC = () => {
       active: seller.active,
       notes: seller.notes || '',
       permissions: { ...seller.permissions },
+      customPermissions: (seller.customPermissions ?? legacySellerToOverrides(seller.permissions as unknown as Record<string, boolean>)) as PermissionOverrides,
+      discountLimitPercent: seller.discountLimitPercent ?? null,
     });
     setIsFormModalOpen(true);
   };
@@ -256,6 +264,8 @@ export const Sellers: React.FC = () => {
       active: formData.active,
       notes: formData.notes.trim(),
       permissions: formData.permissions,
+      customPermissions: formData.customPermissions,
+      discountLimitPercent: formData.discountLimitPercent,
     });
 
     if (!res.success) {
@@ -359,6 +369,8 @@ export const Sellers: React.FC = () => {
       setFormData((prev) => ({
         ...prev,
         permissions: { ...DEFAULT_SELLER_PERMISSIONS },
+        customPermissions: {},
+        discountLimitPercent: suggestedDiscountLimit('SELLER'),
       }));
     } else if (type === 'SENIOR') {
       setFormData((prev) => ({
@@ -372,6 +384,11 @@ export const Sellers: React.FC = () => {
           reports_view: true,
           cash_view: true,
         },
+        customPermissions: {
+          'pdv.cancelSale': true, 'reports.general': true, 'reports.others': true,
+          'cash.movements': true, 'cash.viewClosing': true,
+        },
+        discountLimitPercent: 10,
       }));
     } else if (type === 'SALES_ONLY') {
       setFormData((prev) => ({
@@ -1123,262 +1140,18 @@ export const Sellers: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Permissions Grid */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {/* PDV Perms */}
-                  <div className="p-3 bg-stone-50 rounded-xl border border-stone-200/80 space-y-2">
-                    <div className="font-bold text-stone-800 text-[11px] flex items-center space-x-1 text-purple-800">
-                      <ShieldCheck className="w-3.5 h-3.5 text-purple-600" />
-                      <span>PDV (Frente de Caixa)</span>
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.pos_access}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, pos_access: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Acessar o PDV</span>
-                      </label>
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.pos_make_sales}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, pos_make_sales: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Finalizar Vendas</span>
-                      </label>
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.pos_apply_discount}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, pos_apply_discount: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Aplicar Descontos</span>
-                      </label>
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.pos_change_price}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, pos_change_price: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Alterar Preço do Produto</span>
-                      </label>
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.pos_cancel_sale}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, pos_cancel_sale: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Cancelar Vendas</span>
-                      </label>
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.pos_change_seller}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, pos_change_seller: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Alterar Vendedor da Venda</span>
-                      </label>
-                    </div>
-                  </div>
-
-                  {/* Stock & Products */}
-                  <div className="p-3 bg-stone-50 rounded-xl border border-stone-200/80 space-y-2">
-                    <div className="font-bold text-stone-800 text-[11px] flex items-center space-x-1 text-purple-800">
-                      <ShieldCheck className="w-3.5 h-3.5 text-purple-600" />
-                      <span>Produtos, Estoque &amp; Caixa</span>
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.products_view}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, products_view: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Visualizar Catálogo de Produtos</span>
-                      </label>
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.stock_view}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, stock_view: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Consultar Níveis de Estoque</span>
-                      </label>
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.stock_record_entry}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, stock_record_entry: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Registrar Entradas de Mercadoria</span>
-                      </label>
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.cash_view}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, cash_view: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Visualizar Movimento de Caixa</span>
-                      </label>
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.cash_open}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, cash_open: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Abrir Caixa</span>
-                      </label>
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.cash_close}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, cash_close: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Fechar Caixa</span>
-                      </label>
-                    </div>
-                  </div>
-
-                  {/* Reports & Registers */}
-                  <div className="p-3 bg-stone-50 rounded-xl border border-stone-200/80 space-y-2 sm:col-span-2">
-                    <div className="font-bold text-stone-800 text-[11px] flex items-center space-x-1 text-purple-800">
-                      <ShieldCheck className="w-3.5 h-3.5 text-purple-600" />
-                      <span>Relatórios &amp; Cadastros Complementares</span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.reports_own_sales}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, reports_own_sales: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Ver Relatório de Próprias Vendas</span>
-                      </label>
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.reports_commission}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, reports_commission: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Ver Extrato de Próprias Comissões</span>
-                      </label>
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.reports_view}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, reports_view: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Ver Relatórios Gerais da Loja</span>
-                      </label>
-                      <label className="flex items-center space-x-2 text-stone-600 hover:text-stone-900 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formData.permissions.cadastros_suppliers}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              permissions: { ...formData.permissions, cadastros_suppliers: e.target.checked },
-                            })
-                          }
-                          className="rounded text-purple-600 focus:ring-purple-500"
-                        />
-                        <span>Cadastrar Fornecedores</span>
-                      </label>
-                    </div>
-                  </div>
-                </div>
+                <PermissionsEditor
+                  role="SELLER"
+                  overrides={formData.customPermissions}
+                  discountLimitPercent={formData.discountLimitPercent}
+                  disabled={currentUser.role !== 'ADMIN'}
+                  onChange={(overrides, limit) =>
+                    setFormData({ ...formData, customPermissions: overrides, discountLimitPercent: limit })
+                  }
+                />
+                {currentUser.role !== 'ADMIN' && (
+                  <p className="text-[11px] text-amber-700">Somente o administrador pode alterar permissões.</p>
+                )}
               </div>
 
               {/* Notes */}

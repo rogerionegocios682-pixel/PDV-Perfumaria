@@ -13,6 +13,8 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { db } from '../services/db';
 import { User, UserRole } from '../types';
+import { PermissionsEditor } from '../components/common/PermissionsEditor';
+import { PermissionOverrides, sanitizeOverrides, suggestedDiscountLimit } from '../services/permissions';
 
 export const Users: React.FC = () => {
   const { currentUser } = useAuth();
@@ -26,9 +28,12 @@ export const Users: React.FC = () => {
     name: '',
     username: '',
     email: '',
-    role: 'CASHIER',
+    role: 'SELLER',
     active: true,
+    customPermissions: {},
+    discountLimitPercent: 0,
   });
+  const isAdmin = currentUser.role === 'ADMIN';
 
   const refreshList = () => {
     setUsers(db.getUsers());
@@ -41,8 +46,10 @@ export const Users: React.FC = () => {
       name: '',
       username: '',
       email: '',
-      role: 'CASHIER',
+      role: 'SELLER',
       active: true,
+      customPermissions: {},
+      discountLimitPercent: suggestedDiscountLimit('SELLER'),
     });
     setIsModalOpen(true);
   };
@@ -64,8 +71,10 @@ export const Users: React.FC = () => {
       name: formData.name!.trim(),
       username: formData.username!.trim().toLowerCase(),
       email: formData.email?.trim() || '',
-      role: (formData.role as UserRole) || 'CASHIER',
+      role: (formData.role as UserRole) || 'SELLER',
       active: formData.active !== false,
+      customPermissions: sanitizeOverrides((formData.role as UserRole) || 'SELLER', formData.customPermissions),
+      discountLimitPercent: formData.discountLimitPercent ?? null,
       createdAt: editingUser ? editingUser.createdAt : new Date().toISOString(),
     };
 
@@ -123,7 +132,7 @@ export const Users: React.FC = () => {
           <div>
             <div className="text-xs text-stone-400">Usuário Conectado Atualmente:</div>
             <div className="font-semibold text-sm text-stone-100">
-              {currentUser.name} <span className="text-xs font-normal text-stone-400">({currentUser.role === 'ADMIN' ? 'Administrador Geral' : currentUser.role === 'MANAGER' ? 'Gerente de Loja' : 'Operador de Caixa'})</span>
+              {currentUser.name} <span className="text-xs font-normal text-stone-400">({currentUser.role === 'ADMIN' ? 'Administrador' : currentUser.role === 'MANAGER' ? 'Supervisor (Gerente)' : currentUser.role === 'CASHIER' ? 'Vendedor (Operador de Caixa)' : 'Vendedor'})</span>
             </div>
           </div>
         </div>
@@ -165,8 +174,10 @@ export const Users: React.FC = () => {
                         {u.role === 'ADMIN'
                           ? '👑 Administrador'
                           : u.role === 'MANAGER'
-                          ? '💼 Gerente'
-                          : '🛒 Operador de Caixa'}
+                          ? '💼 Supervisor (Gerente)'
+                          : u.role === 'CASHIER'
+                          ? '🛒 Vendedor (Caixa)'
+                          : '🛍️ Vendedor'}
                       </span>
                     </td>
                     <td className="py-3.5 px-3 text-center">
@@ -217,7 +228,7 @@ export const Users: React.FC = () => {
       {/* Create / Edit User Modal */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/60 backdrop-blur-xs animate-fade-in">
-          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full overflow-hidden border border-stone-200">
+          <div className="bg-white rounded-2xl shadow-xl max-w-3xl w-full max-h-[92vh] overflow-y-auto border border-stone-200">
             <div className="px-6 py-4 border-b border-stone-100 flex items-center justify-between">
               <div>
                 <h3 className="font-serif font-bold text-lg text-stone-900">
@@ -285,14 +296,39 @@ export const Users: React.FC = () => {
                 <label className="block font-medium text-stone-700 mb-1">Perfil de Acesso (Papel) *</label>
                 <select
                   value={formData.role}
-                  onChange={(e) => setFormData({ ...formData, role: e.target.value as UserRole })}
+                  onChange={(e) => {
+                    const role = e.target.value as UserRole;
+                    setFormData({
+                      ...formData,
+                      role,
+                      customPermissions: sanitizeOverrides(role, formData.customPermissions),
+                      discountLimitPercent: editingUser ? formData.discountLimitPercent : suggestedDiscountLimit(role),
+                    });
+                  }}
                   className="w-full px-3 py-2 bg-stone-50/60 border border-stone-200/80 rounded-xl font-medium focus:outline-none focus:ring-1 focus:ring-amber-500"
                 >
-                  <option value="CASHIER">🛒 Operador de Caixa (PDV e seu Caixa)</option>
-                  <option value="MANAGER">💼 Gerente (Produtos, Estoque, Entradas, Fornecedores)</option>
-                  <option value="ADMIN">👑 Administrador (Acesso Irrestrito Total)</option>
+                  <option value="SELLER">🛍️ Vendedor (PDV e vendas próprias)</option>
+                  <option value="CASHIER">🛒 Vendedor — Operador de Caixa (PDV e seu Caixa)</option>
+                  <option value="MANAGER">💼 Supervisor — Gerente (operação da loja)</option>
+                  <option value="ADMIN">👑 Administrador (acesso total)</option>
                 </select>
               </div>
+
+              <PermissionsEditor
+                role={(formData.role as UserRole) || 'SELLER'}
+                overrides={(formData.customPermissions || {}) as PermissionOverrides}
+                discountLimitPercent={formData.discountLimitPercent ?? null}
+                disabled={!isAdmin || editingUser?.id === currentUser.id}
+                onChange={(overrides, limit) =>
+                  setFormData({ ...formData, customPermissions: overrides, discountLimitPercent: limit })
+                }
+              />
+              {!isAdmin && (
+                <p className="text-[11px] text-amber-700">Somente o administrador pode alterar permissões.</p>
+              )}
+              {editingUser?.id === currentUser.id && (
+                <p className="text-[11px] text-amber-700">Você não pode alterar as suas próprias permissões.</p>
+              )}
 
               <div>
                 <label className="flex items-center space-x-2 cursor-pointer pt-1">

@@ -29,6 +29,7 @@ import {
   Line,
 } from 'recharts';
 import { db } from '../services/db';
+import { useAuth } from '../context/AuthContext';
 import { Sale, Product, PaymentMethod, Seller, SellerCommission } from '../types';
 
 type ReportTab = 'SALES' | 'PRODUCTS' | 'FINANCIAL' | 'STOCK' | 'SELLERS';
@@ -36,10 +37,20 @@ type ReportTab = 'SALES' | 'PRODUCTS' | 'FINANCIAL' | 'STOCK' | 'SELLERS';
 const COLORS = ['#d97706', '#10b981', '#3b82f6', '#8b5cf6', '#ec4899', '#6b7280'];
 
 export const Reports: React.FC = () => {
+  const { currentUser, hasPermission } = useAuth();
+  const canGeneral = hasPermission('reports.general');
+  const canOthers = hasPermission('reports.others');
+  const canOwn = hasPermission('reports.own');
   const [activeTab, setActiveTab] = useState<ReportTab>('SALES');
   const [dateFilter, setDateFilter] = useState<'TODAY' | 'WEEK' | 'MONTH' | 'ALL'>('ALL');
 
-  const sales = db.getSales();
+  const allSales = db.getSales();
+  // Escopo por permissão: gerais > outros > só as próprias.
+  const sales = canGeneral || canOthers
+    ? allSales
+    : canOwn
+      ? allSales.filter((sale) => sale.sellerId === currentUser.sellerId || sale.userId === currentUser.id)
+      : [];
   const products = db.getProducts();
   const cashRegisters = db.getCashRegisters();
 
@@ -180,6 +191,7 @@ export const Reports: React.FC = () => {
 
         {/* Print / Export buttons */}
         <div className="flex items-center space-x-2">
+          {hasPermission('reports.print') && (
           <button
             onClick={() => window.print()}
             className="flex items-center space-x-1.5 px-4 py-2.5 bg-stone-100 hover:bg-stone-200 text-stone-700 font-medium text-xs rounded-xl transition-colors shadow-xs"
@@ -187,6 +199,7 @@ export const Reports: React.FC = () => {
             <Printer className="w-3.5 h-3.5" />
             <span>Imprimir Relatório</span>
           </button>
+          )}
         </div>
       </div>
 
@@ -195,12 +208,12 @@ export const Reports: React.FC = () => {
         {/* Main Tabs */}
         <div className="flex flex-wrap items-center gap-2">
           {[
-            { id: 'SALES', label: 'Vendas & Faturamento', icon: TrendingUp },
-            { id: 'PRODUCTS', label: 'Perfumes Mais Vendidos', icon: Package },
-            { id: 'FINANCIAL', label: 'DRE & Lucratividade (CMV)', icon: DollarSign },
-            { id: 'STOCK', label: 'Posição do Estoque', icon: FileText },
-            { id: 'SELLERS', label: 'Vendedores & Comissões', icon: UserCheck },
-          ].map((tab) => {
+            { id: 'SALES', label: 'Vendas & Faturamento', icon: TrendingUp, show: canOwn || canOthers || canGeneral },
+            { id: 'PRODUCTS', label: 'Perfumes Mais Vendidos', icon: Package, show: canGeneral || canOthers },
+            { id: 'FINANCIAL', label: 'DRE & Lucratividade (CMV)', icon: DollarSign, show: hasPermission('reports.financial') },
+            { id: 'STOCK', label: 'Posição do Estoque', icon: FileText, show: hasPermission('reports.stock') },
+            { id: 'SELLERS', label: 'Vendedores & Comissões', icon: UserCheck, show: canOthers || canGeneral },
+          ].filter((tab) => tab.show).map((tab) => {
             const Icon = tab.icon;
             const isSelected = activeTab === tab.id;
             return (
@@ -343,7 +356,7 @@ export const Reports: React.FC = () => {
       )}
 
       {/* TAB 2: PRODUCTS RANKING */}
-      {activeTab === 'PRODUCTS' && (
+      {activeTab === 'PRODUCTS' && (canGeneral || canOthers) && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Top Volume */}
           <div className="bg-white p-6 rounded-2xl border border-stone-200/80 shadow-xs space-y-4">
@@ -409,7 +422,7 @@ export const Reports: React.FC = () => {
       )}
 
       {/* TAB 3: FINANCIAL & DRE */}
-      {activeTab === 'FINANCIAL' && (
+      {activeTab === 'FINANCIAL' && hasPermission('reports.financial') && (
         <div className="bg-white rounded-2xl border border-stone-200/80 shadow-xs p-6 space-y-6">
           <div>
             <h3 className="font-serif font-bold text-stone-900 text-lg">Demonstrativo Simplificado do Resultado (DRE)</h3>
@@ -453,7 +466,7 @@ export const Reports: React.FC = () => {
       )}
 
       {/* TAB 4: STOCK POSITION */}
-      {activeTab === 'STOCK' && (
+      {activeTab === 'STOCK' && hasPermission('reports.stock') && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-white p-5 rounded-2xl border border-stone-200/80 shadow-xs">
