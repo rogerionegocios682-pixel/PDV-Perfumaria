@@ -11,12 +11,20 @@ import {
   AlertTriangle,
   Receipt,
   Save,
+  ImagePlus,
+  Trash2,
 } from 'lucide-react';
 import { db } from '../services/db';
 import { StoreSettings } from '../types';
+import { StoreLogo } from '../components/common/BrandLogo';
+import { LOGO_ACCEPT, processStoreLogoFile } from '../services/storeLogo';
+import { useAuth } from '../context/AuthContext';
 
 export const Settings: React.FC = () => {
+  const { hasPermission } = useAuth();
+  const canConfigure = hasPermission('admin.companySettings');
   const [settings, setSettings] = useState<StoreSettings>(() => db.getSettings());
+  const [logoBusy, setLogoBusy] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -25,6 +33,34 @@ export const Settings: React.FC = () => {
     db.saveSettings(settings);
     setSuccessMsg('Configurações salvas com sucesso!');
     setTimeout(() => setSuccessMsg(''), 3500);
+  };
+
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg('');
+    setLogoBusy(true);
+    try {
+      const logoDataUrl = await processStoreLogoFile(file);
+      const updated = { ...settings, logoDataUrl };
+      setSettings(updated);
+      db.saveSettings(updated);
+      setSuccessMsg('Logomarca da loja atualizada! Ela já aparece no cabeçalho, relatórios, fechamentos e cupons.');
+      setTimeout(() => setSuccessMsg(''), 4500);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Não foi possível enviar a logomarca.');
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const handleLogoRemove = () => {
+    const updated = { ...settings, logoDataUrl: undefined };
+    setSettings(updated);
+    db.saveSettings(updated);
+    setSuccessMsg('Logomarca removida. Voltou a marca padrão PDV Gestão · Herculano Gestor.');
+    setTimeout(() => setSuccessMsg(''), 4500);
   };
 
   // Export JSON Backup
@@ -124,6 +160,48 @@ export const Settings: React.FC = () => {
           <div className="flex items-center space-x-2 pb-3 border-b border-stone-100 text-stone-900 font-serif font-bold text-base">
             <Store className="w-4 h-4 text-amber-700" />
             <span>Dados da Loja de Perfumaria</span>
+          </div>
+
+          {/* Logomarca da loja */}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-4 p-4 bg-stone-50/60 border border-stone-200/80 rounded-2xl">
+            <div className="flex items-center justify-center w-28 h-20 shrink-0 bg-white border border-stone-200 rounded-xl overflow-hidden">
+              <StoreLogo
+                logoDataUrl={settings.logoDataUrl}
+                storeName={settings.storeName}
+                className={settings.logoDataUrl ? 'max-h-20 w-auto max-w-[112px]' : 'w-12 h-12'}
+              />
+            </div>
+            <div className="space-y-2">
+              <div>
+                <span className="font-medium text-stone-900 text-xs sm:text-sm block">Logomarca da loja</span>
+                <span className="text-[11px] text-stone-500">
+                  Aparece no cabeçalho, relatórios, fechamento de caixa e cupom de venda.
+                  PNG, JPG ou WebP até 8 MB — a imagem é otimizada automaticamente.
+                  {!settings.logoDataUrl && ' Sem envio, fica a marca PDV Gestão · Herculano Gestor.'}
+                </span>
+              </div>
+              {canConfigure ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className={`flex items-center space-x-2 px-4 py-2 bg-stone-900 hover:bg-stone-800 text-white font-semibold text-xs rounded-xl shadow-xs transition-colors cursor-pointer ${logoBusy ? 'opacity-60 pointer-events-none' : ''}`}>
+                    <ImagePlus className="w-4 h-4" />
+                    <span>{logoBusy ? 'Enviando...' : settings.logoDataUrl ? 'Trocar logomarca' : 'Enviar logomarca'}</span>
+                    <input type="file" accept={LOGO_ACCEPT} onChange={handleLogoUpload} className="hidden" />
+                  </label>
+                  {settings.logoDataUrl && (
+                    <button
+                      type="button"
+                      onClick={handleLogoRemove}
+                      className="flex items-center space-x-2 px-4 py-2 bg-white hover:bg-rose-50 border border-stone-200 hover:border-rose-200 text-stone-700 hover:text-rose-700 font-semibold text-xs rounded-xl transition-colors"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Remover</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <span className="text-[11px] text-stone-400">Somente quem tem permissão de configurações da empresa pode alterar a logomarca.</span>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">

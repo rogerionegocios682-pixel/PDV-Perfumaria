@@ -15,7 +15,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useCash } from '../../context/CashContext';
 import { db } from '../../services/db';
 import { StoreSettings } from '../../types';
-import { BrandMark } from '../common/BrandLogo';
+import { StoreLogo } from '../common/BrandLogo';
 
 interface HeaderProps {
   onOpenSearch: () => void;
@@ -67,7 +67,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSearch, onNavigate, onTogg
             onClick={() => onNavigate('dashboard')}
             className="flex items-center space-x-2.5 cursor-pointer group"
           >
-            <BrandMark className="w-9 h-9 shrink-0 group-hover:scale-105 transition-transform" />
+            <StoreLogo logoDataUrl={settings.logoDataUrl} storeName={settings.storeName} className="w-9 h-9 shrink-0 group-hover:scale-105 transition-transform" />
             <div>
               <span className="font-serif font-bold text-base sm:text-lg tracking-wide text-stone-900 block leading-tight">
                 {settings.storeName}
