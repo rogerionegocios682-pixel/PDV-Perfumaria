@@ -17,6 +17,7 @@ import {
   ChevronLeft,
   ChevronRight,
   AlertTriangle,
+  Store,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { db } from '../../services/db';
@@ -46,6 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const products = db.getProducts();
   const lowStockCount = products.filter((p) => p.active && p.currentStock <= p.minStock).length;
+  const waitingOrders = db.getCatalog().orders.filter((o) => o.status === 'AGUARDANDO_CONFIRMACAO').length;
 
   // Exact menu structure requested by user
   const menuItems = [
@@ -62,6 +64,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'purchases', label: 'Entradas', icon: FileDown },
     { id: 'suppliers', label: 'Fornecedores', icon: Truck },
     { id: 'cash', label: 'Caixa', icon: Wallet },
+    {
+      id: 'catalog', label: 'Catálogo Digital', icon: Store,
+      badge: waitingOrders > 0 ? waitingOrders : undefined,
+      badgeColor: 'bg-amber-50 text-amber-800 border border-amber-200',
+    },
     { id: 'reports', label: 'Relatórios', icon: BarChart3 },
     { id: 'sellers', label: 'Vendedores', icon: UserCheck },
     { id: 'audit', label: 'Histórico', icon: History },

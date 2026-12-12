@@ -71,6 +71,13 @@ export const PERMISSION_MODULES: PermissionModule[] = [
     { key: 'reports.export', label: 'Exportar relatórios' },
     { key: 'reports.print', label: 'Imprimir relatórios' },
   ]},
+  { id: 'catalogo', label: 'CATÁLOGO DIGITAL', permissions: [
+    { key: 'catalog.view', label: 'Visualizar catálogo e link' },
+    { key: 'catalog.share', label: 'Compartilhar link do catálogo' },
+    { key: 'catalog.orders', label: 'Consultar pedidos recebidos' },
+    { key: 'catalog.updateStatus', label: 'Atualizar status dos pedidos' },
+    { key: 'catalog.configure', label: 'Configurar catálogo, link e locais de retirada', critical: true },
+  ]},
   { id: 'administracao', label: 'ADMINISTRAÇÃO', permissions: [
     { key: 'admin.usersCreate', label: 'Cadastrar usuários', critical: true },
     { key: 'admin.usersEdit', label: 'Editar usuários', critical: true },
@@ -94,11 +101,13 @@ export const PERMISSION_LABELS: Record<string, string> = Object.fromEntries(
 const SELLER_DEFAULTS = [
   'pdv.access', 'pdv.sell', 'pdv.discount', 'pdv.history', 'pdv.printReceipt',
   'reports.own',
+  'catalog.view', 'catalog.share', 'catalog.orders',
 ];
 const CASHIER_DEFAULTS = [
   ...SELLER_DEFAULTS,
   'cash.open', 'cash.close', 'cash.movements', 'cash.viewClosing', 'cash.reprintClosing',
   'pdv.printSalesReport',
+  'catalog.updateStatus',
 ];
 const MANAGER_DEFAULTS = ALL_PERMISSION_KEYS.filter(
   (k) => !CRITICAL_PERMISSIONS.has(k) && k !== 'stock.delete' && k !== 'promo.delete',

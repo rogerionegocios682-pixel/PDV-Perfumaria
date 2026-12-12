@@ -33,7 +33,7 @@ const FILE_FALLBACK = process.env.PDV_STATE_FILE || path.join('/tmp', 'pdv_state
 const DATA_KEYS = [
   'products', 'suppliers', 'stockMovements', 'purchases', 'sales',
   'cashRegisters', 'cashMovements', 'cashClosings', 'auditLogs',
-  'users', 'sellers', 'sellerCommissions', 'settings', 'auth',
+  'users', 'sellers', 'sellerCommissions', 'settings', 'auth', 'catalog',
 ];
 
 // ---------------------------------------------------------------------------
@@ -970,11 +970,12 @@ const PERMISSION_KEYS = [
   'stock.view','stock.create','stock.edit','stock.delete','stock.entry','stock.exit','stock.adjust','stock.inventory','stock.lowAlerts',
   'promo.view','promo.create','promo.edit','promo.delete','promo.toggle','promo.period','promo.discounts',
   'reports.own','reports.others','reports.general','reports.financial','reports.stock','reports.export','reports.print',
+  'catalog.view','catalog.share','catalog.orders','catalog.updateStatus','catalog.configure',
   'admin.usersCreate','admin.usersEdit','admin.usersBlock','admin.changeRole','admin.managePermissions','admin.companySettings','admin.fiscalSettings','admin.auditLogs',
 ];
 const CRITICAL_PERMISSIONS = new Set([
   'admin.usersCreate','admin.usersEdit','admin.usersBlock','admin.changeRole',
-  'admin.managePermissions','admin.companySettings','admin.fiscalSettings',
+  'admin.managePermissions','admin.companySettings','admin.fiscalSettings','catalog.configure',
 ]);
 const LEGACY_TO_NEW = {
   pos_access:'pdv.access', pos_make_sales:'pdv.sell', pos_apply_discount:'pdv.discount',
@@ -998,9 +999,9 @@ function roleDefaultPermissions(role) {
   if (role === 'MANAGER') {
     return new Set(PERMISSION_KEYS.filter((k) => !CRITICAL_PERMISSIONS.has(k) && k !== 'stock.delete' && k !== 'promo.delete'));
   }
-  const seller = ['pdv.access','pdv.sell','pdv.discount','pdv.history','pdv.printReceipt','reports.own'];
+  const seller = ['pdv.access','pdv.sell','pdv.discount','pdv.history','pdv.printReceipt','reports.own','catalog.view','catalog.share','catalog.orders'];
   if (role === 'CASHIER') {
-    return new Set([...seller, 'cash.open','cash.close','cash.movements','cash.viewClosing','cash.reprintClosing','pdv.printSalesReport']);
+    return new Set([...seller, 'cash.open','cash.close','cash.movements','cash.viewClosing','cash.reprintClosing','pdv.printSalesReport','catalog.updateStatus']);
   }
   return new Set(seller);
 }
@@ -1090,6 +1091,62 @@ function diffCollection(oldList, newList) {
   return { added, removed, changed };
 }
 
+
+// Integridade do Catálogo Digital — vale para TODOS, inclusive o dono da
+// loja: pedido não é retirado sem pagamento, pagamento exige venda ligada,
+// o mesmo pedido nunca gera duas vendas e o núcleo do pedido não muda.
+function validateCatalogIntegrity(oldData, newData) {
+  const oldOrders = Array.isArray(oldData.catalog?.orders) ? oldData.catalog.orders : [];
+  const newOrders = Array.isArray(newData.catalog?.orders) ? newData.catalog.orders : [];
+  const ordersDiff = diffCollection(oldOrders, newOrders);
+  const STATUS_FLOW = {
+    AGUARDANDO_CONFIRMACAO: ['CONFIRMADO','EM_SEPARACAO','PRONTO_RETIRADA','RETIRADO','CANCELADO'],
+    CONFIRMADO: ['EM_SEPARACAO','PRONTO_RETIRADA','RETIRADO','CANCELADO'],
+    EM_SEPARACAO: ['PRONTO_RETIRADA','RETIRADO','CANCELADO'],
+    PRONTO_RETIRADA: ['RETIRADO','CANCELADO'],
+    RETIRADO: [], CANCELADO: [],
+  };
+  const CORE = ['number','customerName','customerPhone','pickupLocationId','items','total','createdAt'];
+  for (const { before, after } of ordersDiff.changed) {
+    for (const field of CORE) {
+      if (stable(before[field]) !== stable(after[field])) {
+        return 'Os dados de um pedido do catálogo não podem ser alterados.';
+      }
+    }
+    if (before.status !== after.status && !(STATUS_FLOW[before.status] || []).includes(after.status)) {
+      return 'Transição de status do pedido não permitida.';
+    }
+    if (after.status === 'RETIRADO' && after.paymentStatus !== 'PAGO') {
+      return 'Pedido só pode ser retirado depois do pagamento presencial registrado.';
+    }
+    if (before.paymentStatus !== after.paymentStatus) {
+      if (after.paymentStatus !== 'PAGO' || before.paymentStatus === 'PAGO') {
+        return 'Status de pagamento do pedido não pode voltar atrás.';
+      }
+      const linkedSale = (Array.isArray(newData.sales) ? newData.sales : [])
+        .find((x) => x && x.id === after.saleId && x.catalogOrderId === after.id && x.status === 'CONCLUIDA');
+      if (!linkedSale) return 'Pagamento do pedido exige a venda registrada no PDV.';
+    }
+  }
+  const salesDiff = diffCollection(oldData.sales, newData.sales);
+  const oldSales = Array.isArray(oldData.sales) ? oldData.sales : [];
+  const seenOrderIds = new Set();
+  for (const sale of salesDiff.added) {
+    if (!sale.catalogOrderId) continue;
+    const order = oldOrders.find((o) => o && o.id === sale.catalogOrderId);
+    if (!order) return 'Pedido do catálogo não encontrado para esta venda.';
+    if (Math.abs(Number(sale.total) - Number(order.total)) > 0.009) {
+      return 'O total da venda não confere com o total do pedido do catálogo.';
+    }
+    if (seenOrderIds.has(sale.catalogOrderId)
+      || oldSales.some((x) => x && x.catalogOrderId === sale.catalogOrderId && x.status === 'CONCLUIDA')) {
+      return 'Este pedido do catálogo já foi pago e retirado; venda duplicada bloqueada.';
+    }
+    seenOrderIds.add(sale.catalogOrderId);
+  }
+  return null;
+}
+
 // Retorna mensagem de recusa ou null se a gravação é permitida.
 function validateStatePermissions(loja, payload, newData) {
   // Sanitiza overrides antes de comparar/gravar (críticas fora para
@@ -1114,6 +1171,8 @@ function validateStatePermissions(loja, payload, newData) {
   if (!oldData) return null; // primeira gravação da loja (bootstrap)
   const actor = resolveActor(loja, payload);
   if (!actor) return 'Usuário da sessão não encontrado no cadastro da loja.';
+  const integrityError = validateCatalogIntegrity(oldData, newData);
+  if (integrityError) return integrityError;
   if (actor.owner) return null; // dono da loja (Administrador)
   const can = (key) => effectivePermission(actor.subject, key);
   const deny = (what) => `Você não tem permissão para ${what}.`;
@@ -1162,9 +1221,25 @@ function validateStatePermissions(loja, payload, newData) {
         return `Desconto de ${percent.toFixed(2).replace('.', ',')}% acima do limite autorizado de ${limit}% para o seu usuário.`;
       }
     }
+    // Venda de retirada do Catálogo Digital: preço é o do pedido, total
+    // confere e o mesmo pedido nunca gera duas vendas.
+    let catalogOrder = null;
+    if (sale.catalogOrderId) {
+      const oldOrders = Array.isArray(oldData.catalog?.orders) ? oldData.catalog.orders : [];
+      catalogOrder = oldOrders.find((o) => o && o.id === sale.catalogOrderId) || null;
+      if (!catalogOrder) return 'Pedido do catálogo não encontrado para esta venda.';
+      if (Math.abs(Number(sale.total) - Number(catalogOrder.total)) > 0.009) {
+        return 'O total da venda não confere com o total do pedido do catálogo.';
+      }
+      const jaVendido = (Array.isArray(oldData.sales) ? oldData.sales : [])
+        .some((x) => x && x.catalogOrderId === sale.catalogOrderId && x.status === 'CONCLUIDA');
+      if (jaVendido) return 'Este pedido do catálogo já foi pago e retirado; venda duplicada bloqueada.';
+    }
     for (const item of Array.isArray(sale.items) ? sale.items : []) {
       const prod = oldProducts.get(item.productId);
-      if (prod && Math.abs(Number(item.unitPrice) - Number(prod.salePrice)) > 0.009 && !can('pdv.changePrice')) {
+      const orderItem = catalogOrder?.items?.find((i) => i.productId === item.productId && (i.size || '') === (item.size || ''));
+      const expectedPrice = orderItem ? Number(orderItem.unitPrice) : (prod ? Number(prod.salePrice) : null);
+      if (expectedPrice !== null && Math.abs(Number(item.unitPrice) - expectedPrice) > 0.009 && !can('pdv.changePrice')) {
         return deny('alterar preços durante a venda');
       }
     }
@@ -1252,6 +1327,58 @@ function validateStatePermissions(loja, payload, newData) {
   if ((auditDiff.changed.length || auditDiff.removed.length) && actor.role !== 'ADMIN') {
     return deny('alterar logs de atividades');
   }
+
+  // --- Catálogo Digital: configuração só Administrador; pedidos só mudam
+  // de status/pagamento por quem tem permissão; núcleo do pedido é imutável
+  // e pedido novo só nasce pelo endpoint público. ---
+  const oldCatalog = oldData.catalog && typeof oldData.catalog === 'object' ? oldData.catalog : {};
+  const newCatalog = newData.catalog && typeof newData.catalog === 'object' ? newData.catalog : {};
+  const configOf = (c) => stable({ enabled: !!c.enabled, token: c.token || '', pickupLocations: c.pickupLocations || [] });
+  if (configOf(oldCatalog) !== configOf(newCatalog) && !can('catalog.configure')) {
+    return deny('configurar o Catálogo Digital, o link ou os locais de retirada');
+  }
+  const ordersDiff = diffCollection(oldCatalog.orders, newCatalog.orders);
+  if (ordersDiff.added.length && actor.role !== 'ADMIN') {
+    return deny('criar pedidos do catálogo manualmente');
+  }
+  if (ordersDiff.removed.length && actor.role !== 'ADMIN') {
+    return deny('excluir pedidos do catálogo');
+  }
+  const ORDER_CORE = ['number','customerName','customerPhone','pickupLocationId','items','total','createdAt'];
+  const STATUS_FLOW = {
+    AGUARDANDO_CONFIRMACAO: ['CONFIRMADO','EM_SEPARACAO','PRONTO_RETIRADA','RETIRADO','CANCELADO'],
+    CONFIRMADO: ['EM_SEPARACAO','PRONTO_RETIRADA','RETIRADO','CANCELADO'],
+    EM_SEPARACAO: ['PRONTO_RETIRADA','RETIRADO','CANCELADO'],
+    PRONTO_RETIRADA: ['RETIRADO','CANCELADO'],
+    RETIRADO: [], CANCELADO: [],
+  };
+  for (const { before, after } of ordersDiff.changed) {
+    for (const field of ORDER_CORE) {
+      if (stable(before[field]) !== stable(after[field]) && actor.role !== 'ADMIN') {
+        return deny('alterar os dados de um pedido do catálogo');
+      }
+    }
+    if (before.status !== after.status) {
+      if (!can('catalog.updateStatus') && after.status !== 'RETIRADO') {
+        return deny('atualizar o status de pedidos do catálogo');
+      }
+      if (!(STATUS_FLOW[before.status] || []).includes(after.status)) {
+        return 'Transição de status do pedido não permitida.';
+      }
+      if (after.status === 'RETIRADO' && after.paymentStatus !== 'PAGO') {
+        return 'Pedido só pode ser retirado depois do pagamento presencial registrado.';
+      }
+    }
+    if (before.paymentStatus !== after.paymentStatus) {
+      if (after.paymentStatus !== 'PAGO' || before.paymentStatus === 'PAGO') {
+        return 'Status de pagamento do pedido não pode voltar atrás.';
+      }
+      if (!can('pdv.sell')) return deny('registrar pagamento de pedidos do catálogo');
+      const linkedSale = (Array.isArray(newData.sales) ? newData.sales : [])
+        .find((x) => x && x.id === after.saleId && x.catalogOrderId === after.id && x.status === 'CONCLUIDA');
+      if (!linkedSale) return 'Pagamento do pedido exige a venda registrada no PDV.';
+    }
+  }
   return null;
 }
 
@@ -1309,6 +1436,226 @@ async function handlePostState(req, res, body) {
   auth.loja.updatedAt = new Date().toISOString();
   await persist(auth.db);
   sendJson(res, 200, { ok: true, dataRevision: auth.loja.dataRevision });
+}
+
+
+// ---------------------------------------------------------------------------
+// Catálogo Digital público — acesso exclusivo pelo token opaco do link.
+// O cliente só vê produtos liberados e envia o próprio pedido: nenhum dado
+// interno (custo, fornecedor, usuários, pedidos de terceiros) sai daqui.
+// ---------------------------------------------------------------------------
+const catalogRate = new Map(); // chave -> [timestamps]
+function rateLimited(key, limit, windowMs) {
+  const now = Date.now();
+  const hits = (catalogRate.get(key) || []).filter((t) => now - t < windowMs);
+  if (hits.length >= limit) { catalogRate.set(key, hits); return true; }
+  hits.push(now);
+  catalogRate.set(key, hits);
+  if (catalogRate.size > 5000) catalogRate.clear();
+  return false;
+}
+function clientIp(req) {
+  const fwd = req.headers?.['x-forwarded-for'];
+  return String(Array.isArray(fwd) ? fwd[0] : fwd || req.socket?.remoteAddress || 'sem-ip').split(',')[0].trim();
+}
+function findLojaByCatalogToken(db, token) {
+  if (!token || typeof token !== 'string' || token.length < 24 || token.length > 128) return null;
+  const given = crypto.createHash('sha256').update(token).digest();
+  for (const loja of db.lojas) {
+    const catalog = loja.data?.catalog;
+    if (!catalog || catalog.enabled !== true || !catalog.token) continue;
+    const stored = crypto.createHash('sha256').update(String(catalog.token)).digest();
+    if (crypto.timingSafeEqual(given, stored)) return loja;
+  }
+  return null;
+}
+function catalogPickupLocations(loja) {
+  const catalog = loja.data?.catalog || {};
+  const configured = (Array.isArray(catalog.pickupLocations) ? catalog.pickupLocations : [])
+    .filter((l) => l && l.active !== false && l.name);
+  if (configured.length) {
+    return configured.map((l) => ({
+      id: String(l.id), name: String(l.name), address: String(l.address || ''),
+      neighborhood: l.neighborhood || '', city: l.city || '', reference: l.reference || '',
+    }));
+  }
+  const settings = loja.data?.settings || {};
+  return [{
+    id: 'loja_principal',
+    name: settings.storeName || loja.nomeLoja,
+    address: settings.address || '',
+    neighborhood: '',
+    city: settings.city || '',
+    reference: '',
+  }];
+}
+function publicCatalogProducts(loja) {
+  const data = loja.data || {};
+  const allowNegative = data.settings?.allowNegativeStock === true;
+  return (Array.isArray(data.products) ? data.products : [])
+    .filter((p) => p && p.active !== false && String(p.name || '').trim() && Number(p.salePrice) > 0)
+    .map((p) => {
+      const sizes = p.stockBySize && typeof p.stockBySize === 'object'
+        ? Object.entries(p.stockBySize).map(([size, qty]) => ({ size, available: allowNegative || Number(qty) > 0 }))
+        : [];
+      const description = [p.notes, p.fragrance, p.model, p.color, p.volumeMl]
+        .filter((x) => typeof x === 'string' && x.trim()).join(' · ').slice(0, 240);
+      return {
+        id: p.id,
+        name: String(p.name),
+        description,
+        category: String(p.category || 'Outros'),
+        price: Math.round(Number(p.salePrice) * 100) / 100,
+        ...(typeof p.imageUrl === 'string' && /^https?:\/\//.test(p.imageUrl) ? { imageUrl: p.imageUrl } : {}),
+        available: allowNegative || Number(p.currentStock) > 0,
+        sizes,
+      };
+    });
+}
+async function handlePublicCatalog(req, res, token) {
+  if (rateLimited(`cat:${clientIp(req)}`, 60, 60_000)) {
+    return sendJson(res, 429, { error: 'Muitas consultas seguidas. Aguarde um minuto e tente de novo.' });
+  }
+  const db = await ensureDatabaseLoaded();
+  const loja = findLojaByCatalogToken(db, token);
+  if (!loja || loja.status !== 'ATIVA') {
+    return sendJson(res, 404, { error: 'Catálogo não encontrado ou desativado. Confira o link com a loja.' });
+  }
+  const settings = loja.data?.settings || {};
+  sendJson(res, 200, {
+    ok: true,
+    store: {
+      name: settings.storeName || loja.nomeLoja,
+      ...(typeof settings.logoDataUrl === 'string' && settings.logoDataUrl.startsWith('data:image/')
+        ? { logoDataUrl: settings.logoDataUrl } : {}),
+      phone: settings.phone || '',
+      whatsapp: settings.whatsapp || '',
+    },
+    pickupLocations: catalogPickupLocations(loja),
+    products: publicCatalogProducts(loja),
+  });
+}
+async function handlePublicCatalogOrder(req, res, token, body) {
+  const ip = clientIp(req);
+  if (rateLimited(`ord:${ip}`, 10, 10 * 60_000)) {
+    return sendJson(res, 429, { error: 'Muitos pedidos seguidos deste aparelho. Aguarde alguns minutos ou fale com a loja.' });
+  }
+  const db = await ensureDatabaseLoaded();
+  const loja = findLojaByCatalogToken(db, token);
+  if (!loja || loja.status !== 'ATIVA') {
+    return sendJson(res, 404, { error: 'Catálogo não encontrado ou desativado. Confira o link com a loja.' });
+  }
+  if (body?.website) return sendJson(res, 400, { error: 'Pedido inválido.' }); // honeypot anti-spam
+  const customerName = String(body?.customerName || '').trim().slice(0, 80);
+  const customerPhone = String(body?.customerPhone || '').replace(/\D/g, '');
+  const notes = String(body?.notes || '').trim().slice(0, 500);
+  const pickupReference = String(body?.pickupReference || '').trim().slice(0, 200);
+  const clientOrderKey = String(body?.clientOrderKey || '').trim().slice(0, 80);
+  if (customerName.length < 2) return sendJson(res, 400, { error: 'Informe o seu nome.' });
+  if (customerPhone.length < 10 || customerPhone.length > 15) {
+    return sendJson(res, 400, { error: 'Informe um telefone/WhatsApp válido com DDD.' });
+  }
+  if (rateLimited(`ordtel:${customerPhone}`, 5, 10 * 60_000)) {
+    return sendJson(res, 429, { error: 'Muitos pedidos seguidos para este telefone. Aguarde alguns minutos.' });
+  }
+  const locations = catalogPickupLocations(loja);
+  const location = locations.find((l) => l.id === String(body?.pickupLocationId || ''));
+  if (!location) return sendJson(res, 400, { error: 'Escolha uma loja de retirada válida.' });
+
+  const data = loja.data && typeof loja.data === 'object' ? loja.data : {};
+  if (!data.catalog || typeof data.catalog !== 'object') data.catalog = { enabled: true, token, pickupLocations: [], orders: [], nextOrderNumber: 1 };
+  if (!Array.isArray(data.catalog.orders)) data.catalog.orders = [];
+  // Reenvio do mesmo aparelho (duplo toque) devolve o mesmo pedido.
+  if (clientOrderKey) {
+    const existing = data.catalog.orders.find((o) => o && o.clientOrderKey === clientOrderKey);
+    if (existing) return sendJson(res, 200, { ok: true, order: publicOrderConfirmation(existing) });
+  }
+  const rawItems = Array.isArray(body?.items) ? body.items : [];
+  if (!rawItems.length || rawItems.length > 50) {
+    return sendJson(res, 400, { error: 'Adicione pelo menos um produto ao pedido.' });
+  }
+  const allowNegative = data.settings?.allowNegativeStock === true;
+  const products = new Map((Array.isArray(data.products) ? data.products : []).map((p) => [p.id, p]));
+  const merged = new Map();
+  for (const raw of rawItems) {
+    const productId = String(raw?.productId || '');
+    const size = raw?.size ? String(raw.size).slice(0, 10) : undefined;
+    const quantity = Math.floor(Number(raw?.quantity));
+    if (!productId || !Number.isFinite(quantity) || quantity < 1 || quantity > 99) {
+      return sendJson(res, 400, { error: 'Quantidade inválida em um dos itens.' });
+    }
+    const key = `${productId}|${size || ''}`;
+    const prev = merged.get(key);
+    merged.set(key, { productId, size, quantity: (prev?.quantity || 0) + quantity });
+  }
+  const items = [];
+  let total = 0;
+  for (const { productId, size, quantity } of merged.values()) {
+    const prod = products.get(productId);
+    if (!prod || prod.active === false || !(Number(prod.salePrice) > 0)) {
+      return sendJson(res, 400, { error: 'Um dos produtos não está mais disponível no catálogo. Atualize a página e tente de novo.' });
+    }
+    if (prod.stockBySize && typeof prod.stockBySize === 'object' && Object.keys(prod.stockBySize).length) {
+      if (!size || !(size in prod.stockBySize)) {
+        return sendJson(res, 400, { error: `Escolha a numeração de "${prod.name}".` });
+      }
+      if (!allowNegative && Number(prod.stockBySize[size]) < quantity) {
+        return sendJson(res, 400, { error: `Sem estoque suficiente do tamanho ${size} de "${prod.name}".` });
+      }
+    }
+    if (!allowNegative && Number(prod.currentStock) < quantity) {
+      return sendJson(res, 400, { error: `Sem estoque suficiente de "${prod.name}".` });
+    }
+    const unitPrice = Math.round(Number(prod.salePrice) * 100) / 100;
+    const lineTotal = Math.round(unitPrice * quantity * 100) / 100;
+    total = Math.round((total + lineTotal) * 100) / 100;
+    items.push({
+      productId: prod.id, productName: String(prod.name), code: prod.code || '',
+      category: String(prod.category || ''), ...(size ? { size } : {}),
+      ...(prod.color ? { color: String(prod.color) } : {}),
+      unitPrice, quantity, total: lineTotal,
+    });
+  }
+  const seq = Number(data.catalog.nextOrderNumber) > 0 ? Number(data.catalog.nextOrderNumber) : data.catalog.orders.length + 1;
+  data.catalog.nextOrderNumber = seq + 1;
+  const now = new Date().toISOString();
+  const order = {
+    id: 'ord_' + Date.now() + '_' + crypto.randomBytes(4).toString('hex'),
+    number: 'PED-' + String(seq).padStart(4, '0'),
+    customerName, customerPhone, ...(notes ? { notes } : {}),
+    pickupLocationId: location.id,
+    pickupLocationName: location.name,
+    pickupAddress: [location.address, location.neighborhood, location.city].filter(Boolean).join(' - '),
+    ...(pickupReference ? { pickupReference } : {}),
+    items, total,
+    status: 'AGUARDANDO_CONFIRMACAO',
+    paymentStatus: 'PENDENTE',
+    ...(clientOrderKey ? { clientOrderKey } : {}),
+    createdAt: now, updatedAt: now,
+    statusHistory: [{ status: 'AGUARDANDO_CONFIRMACAO', at: now, by: 'Cliente (catálogo)' }],
+  };
+  data.catalog.orders.unshift(order);
+  loja.data = data;
+  loja.dataRevision = (loja.dataRevision || 0) + 1;
+  loja.updatedAt = now;
+  await persist(db);
+  sendJson(res, 201, { ok: true, order: publicOrderConfirmation(order) });
+}
+function publicOrderConfirmation(order) {
+  return {
+    number: order.number,
+    customerName: order.customerName,
+    pickupLocationName: order.pickupLocationName,
+    pickupAddress: order.pickupAddress || '',
+    items: (order.items || []).map((i) => ({
+      productName: i.productName, ...(i.size ? { size: i.size } : {}),
+      quantity: i.quantity, unitPrice: i.unitPrice, total: i.total,
+    })),
+    total: order.total,
+    status: order.status,
+    paymentStatus: order.paymentStatus,
+    createdAt: order.createdAt,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1382,6 +1729,10 @@ export default async function handler(req, res) {
     if (req.method === 'GET' && pathname === '/state') return await handleGetState(req, res);
     if (req.method === 'GET' && pathname === '/state/check') return await handleCheckState(req, res);
     if (req.method === 'POST' && pathname === '/state') return await handlePostState(req, res, body);
+    const catalogMatch = /^\/catalogo\/([^/]+)$/.exec(pathname);
+    if (req.method === 'GET' && catalogMatch) return await handlePublicCatalog(req, res, decodeURIComponent(catalogMatch[1]));
+    const catalogOrderMatch = /^\/catalogo\/([^/]+)\/pedidos$/.exec(pathname);
+    if (req.method === 'POST' && catalogOrderMatch) return await handlePublicCatalogOrder(req, res, decodeURIComponent(catalogOrderMatch[1]), body);
     if (req.method === 'GET' && pathname === '/master/lojas') return await handleMasterLojas(req, res);
     const statusMatch = /^\/master\/lojas\/([^/]+)\/status$/.exec(pathname);
     if (req.method === 'POST' && statusMatch) {

@@ -105,4 +105,49 @@ export const api = {
     request<{ lojas: LojaMasterInfo[]; backend: { backend: string; documento?: string } }>('/master/lojas', { token }),
   masterLojaStatus: (token: string, lojaId: string, status: 'ATIVA' | 'DESATIVADA') =>
     request<{ loja: LojaInfo }>(`/master/lojas/${encodeURIComponent(lojaId)}/status`, { method: 'POST', token, body: { status } }),
+  // Catálogo Digital público (sem login; token opaco do link)
+  publicCatalog: (catalogToken: string) =>
+    request<PublicCatalog>(`/catalogo/${encodeURIComponent(catalogToken)}`),
+  publicCatalogOrder: (catalogToken: string, body: PublicOrderInput) =>
+    request<{ ok: boolean; order: PublicOrderConfirmation }>(`/catalogo/${encodeURIComponent(catalogToken)}/pedidos`, { method: 'POST', body }),
 };
+
+export interface PublicCatalogProduct {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  price: number;
+  imageUrl?: string;
+  available: boolean;
+  sizes: { size: string; available: boolean }[];
+}
+
+export interface PublicCatalog {
+  ok: boolean;
+  store: { name: string; logoDataUrl?: string; phone?: string; whatsapp?: string };
+  pickupLocations: { id: string; name: string; address: string; neighborhood?: string; city?: string; reference?: string }[];
+  products: PublicCatalogProduct[];
+}
+
+export interface PublicOrderInput {
+  customerName: string;
+  customerPhone: string;
+  notes?: string;
+  pickupLocationId: string;
+  pickupReference?: string;
+  clientOrderKey: string;
+  items: { productId: string; quantity: number; size?: string }[];
+}
+
+export interface PublicOrderConfirmation {
+  number: string;
+  customerName: string;
+  pickupLocationName: string;
+  pickupAddress?: string;
+  items: { productName: string; size?: string; quantity: number; unitPrice: number; total: number }[];
+  total: number;
+  status: string;
+  paymentStatus: string;
+  createdAt: string;
+}

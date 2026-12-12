@@ -20,6 +20,11 @@ import {
   SellerPermissions,
   SellerCommission,
   DEFAULT_SELLER_PERMISSIONS,
+  CatalogConfig,
+  CatalogOrder,
+  CatalogOrderStatus,
+  EMPTY_CATALOG,
+  PickupLocation,
 } from '../types';
 
 export function hashPassword(plain: string): string {
@@ -51,6 +56,7 @@ const STORAGE_KEYS = {
   AUTH: 'elegance_auth_v2',
   SESSION: 'elegance_session_v2',
   REMOTE: 'elegance_remote_v3',
+  CATALOG: 'pdv_catalog_v1',
 };
 
 // Coleções da loja que sincronizam com o banco compartilhado (Supabase/Postgres).
@@ -69,6 +75,7 @@ const REMOTE_DATA_KEYS: Record<string, string> = {
   sellerCommissions: STORAGE_KEYS.SELLER_COMMISSIONS,
   settings: STORAGE_KEYS.SETTINGS,
   auth: STORAGE_KEYS.AUTH,
+  catalog: STORAGE_KEYS.CATALOG,
 };
 
 export interface RemoteSession {
@@ -840,7 +847,7 @@ class DatabaseService {
   public exportRemoteData(): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const [field, key] of Object.entries(REMOTE_DATA_KEYS)) {
-      out[field] = this.get(key, field === 'settings' ? INITIAL_SETTINGS : field === 'auth' ? {} : []);
+      out[field] = this.get(key, field === 'settings' ? INITIAL_SETTINGS : field === 'auth' ? {} : field === 'catalog' ? EMPTY_CATALOG : []);
     }
     return out;
   }
@@ -849,7 +856,7 @@ class DatabaseService {
   public applyRemoteData(data: Record<string, unknown> | null): void {
     this.suppressSync = true;
     for (const [field, key] of Object.entries(REMOTE_DATA_KEYS)) {
-      const fallback = field === 'settings' ? INITIAL_SETTINGS : field === 'auth' ? {} : [];
+      const fallback = field === 'settings' ? INITIAL_SETTINGS : field === 'auth' ? {} : field === 'catalog' ? EMPTY_CATALOG : [];
       this.set(key, data && data[field] !== undefined ? data[field] : fallback);
     }
     this.suppressSync = false;
@@ -879,6 +886,7 @@ class DatabaseService {
       sellerCommissions: [],
       settings: { ...INITIAL_SETTINGS, storeName: nomeLoja, cnpj: '', phone: '', address: '' },
       auth: {},
+      catalog: { ...EMPTY_CATALOG },
     };
   }
 
@@ -1774,6 +1782,8 @@ class DatabaseService {
     sellerName?: string;
     amountReceived?: number;
     change?: number;
+    catalogOrderId?: string;
+    catalogOrderNumber?: string;
   }): { success: boolean; sale?: Sale; error?: string } {
     if (!this.hasCurrentPermission('pdv.sell')) {
       return { success: false, error: 'Você não tem permissão para realizar vendas.' };
@@ -1914,6 +1924,8 @@ class DatabaseService {
       payments: params.payments,
       amountReceived: params.amountReceived,
       change: params.change,
+      catalogOrderId: params.catalogOrderId,
+      catalogOrderNumber: params.catalogOrderNumber,
       status: 'CONCLUIDA',
       createdAt: new Date().toISOString(),
     };
@@ -2100,6 +2112,187 @@ class DatabaseService {
     } catch (e) {
       return { success: false, error: 'Erro ao processar arquivo JSON: ' + (e as Error).message };
     }
+  }
+
+  // --- CATÁLOGO DIGITAL (pedidos para retirada, pagamento presencial) ---
+  public getCatalog(): CatalogConfig {
+    const raw = this.get<CatalogConfig>(STORAGE_KEYS.CATALOG, EMPTY_CATALOG);
+    return {
+      enabled: !!raw?.enabled,
+      token: typeof raw?.token === 'string' ? raw.token : '',
+      pickupLocations: Array.isArray(raw?.pickupLocations) ? raw.pickupLocations : [],
+      orders: Array.isArray(raw?.orders) ? raw.orders : [],
+      nextOrderNumber: Number(raw?.nextOrderNumber) > 0 ? Number(raw.nextOrderNumber) : 1,
+    };
+  }
+
+  private saveCatalog(catalog: CatalogConfig): void {
+    this.set(STORAGE_KEYS.CATALOG, catalog);
+  }
+
+  private newCatalogToken(): string {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  /** Ativa/desativa o catálogo e gera o token do link (só Administrador). */
+  public setCatalogEnabled(enabled: boolean): { success: boolean; error?: string; catalog?: CatalogConfig } {
+    if (!this.hasCurrentPermission('catalog.configure')) {
+      return { success: false, error: 'Só o administrador configura o Catálogo Digital.' };
+    }
+    const catalog = this.getCatalog();
+    catalog.enabled = enabled;
+    if (enabled && !catalog.token) catalog.token = this.newCatalogToken();
+    this.saveCatalog(catalog);
+    this.addAuditLog(enabled ? 'CATALOGO_ATIVADO' : 'CATALOGO_DESATIVADO', 'Catálogo Digital', undefined,
+      enabled ? 'Catálogo Digital ativado e link gerado.' : 'Catálogo Digital desativado; o link público parou de funcionar.');
+    return { success: true, catalog };
+  }
+
+  /** Gera um link novo; o anterior deixa de funcionar na hora. */
+  public regenerateCatalogToken(): { success: boolean; error?: string; catalog?: CatalogConfig } {
+    if (!this.hasCurrentPermission('catalog.configure')) {
+      return { success: false, error: 'Só o administrador configura o Catálogo Digital.' };
+    }
+    const catalog = this.getCatalog();
+    catalog.token = this.newCatalogToken();
+    catalog.enabled = true;
+    this.saveCatalog(catalog);
+    this.addAuditLog('CATALOGO_NOVO_LINK', 'Catálogo Digital', undefined, 'Novo link do Catálogo Digital gerado; o link anterior foi invalidado.');
+    return { success: true, catalog };
+  }
+
+  public savePickupLocations(locations: PickupLocation[]): { success: boolean; error?: string } {
+    if (!this.hasCurrentPermission('catalog.configure')) {
+      return { success: false, error: 'Só o administrador configura os locais de retirada.' };
+    }
+    const catalog = this.getCatalog();
+    catalog.pickupLocations = locations;
+    this.saveCatalog(catalog);
+    this.addAuditLog('CATALOGO_LOCAIS_RETIRADA', 'Catálogo Digital', undefined,
+      `Locais de retirada atualizados (${locations.filter((l) => l.active).length} ativo(s)).`);
+    return { success: true };
+  }
+
+  /** Recarrega os dados da loja do servidor (pedidos novos do catálogo). */
+  public async refreshFromServer(): Promise<boolean> {
+    const session = this.getRemoteSession();
+    if (!session) return false;
+    try {
+      const res = await api.getState(session.token);
+      this.applyRemoteData(res.data);
+      const current = this.getRemoteSession();
+      if (current && current.token === session.token) {
+        this.setRemoteSession({ ...current, dataRevision: res.dataRevision });
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public updateCatalogOrderStatus(orderId: string, status: CatalogOrderStatus): { success: boolean; error?: string } {
+    if (!this.hasCurrentPermission('catalog.updateStatus')) {
+      return { success: false, error: 'Você não tem permissão para atualizar status de pedidos do catálogo.' };
+    }
+    const catalog = this.getCatalog();
+    const order = catalog.orders.find((o) => o.id === orderId);
+    if (!order) return { success: false, error: 'Pedido não encontrado.' };
+    if (order.status === 'RETIRADO' || order.status === 'CANCELADO') {
+      return { success: false, error: 'Pedido já finalizado; o status não pode mais mudar.' };
+    }
+    if (status === 'RETIRADO' && order.paymentStatus !== 'PAGO') {
+      return { success: false, error: 'Registre o pagamento no caixa antes de marcar como retirado.' };
+    }
+    order.status = status;
+    order.updatedAt = new Date().toISOString();
+    order.statusHistory = [...(order.statusHistory || []), { status, at: order.updatedAt, by: this.getCurrentUser().name }];
+    this.saveCatalog(catalog);
+    this.addAuditLog('CATALOGO_PEDIDO_STATUS', 'Catálogo Digital', order.id,
+      `Pedido ${order.number} atualizado para ${status} por ${this.getCurrentUser().name}.`);
+    return { success: true };
+  }
+
+  /**
+   * Registra o pagamento presencial do pedido pelo fluxo do PDV (venda +
+   * baixa de estoque + movimento de caixa, uma única vez) e finaliza a
+   * retirada. Se já houver venda ligada ao pedido, não duplica.
+   */
+  public registerCatalogOrderPayment(
+    orderId: string,
+    paymentMethod: 'DINHEIRO' | 'PIX' | 'DEBITO' | 'CREDITO',
+    amountReceived?: number,
+  ): { success: boolean; error?: string; sale?: Sale } {
+    if (!this.hasCurrentPermission('pdv.sell')) {
+      return { success: false, error: 'Você não tem permissão para registrar vendas/pagamentos.' };
+    }
+    const catalog = this.getCatalog();
+    const order = catalog.orders.find((o) => o.id === orderId);
+    if (!order) return { success: false, error: 'Pedido não encontrado.' };
+    if (order.status === 'CANCELADO') return { success: false, error: 'Pedido cancelado não pode ser pago.' };
+
+    const existing = this.getSales().find((s) => s.catalogOrderId === order.id && s.status === 'CONCLUIDA');
+    if (order.paymentStatus === 'PAGO' || existing) {
+      // Já pago: só finaliza a retirada, sem nova venda nem nova baixa.
+      order.paymentStatus = 'PAGO';
+      if (existing) { order.saleId = existing.id; order.saleNumber = existing.saleNumber; }
+      order.status = 'RETIRADO';
+      order.updatedAt = new Date().toISOString();
+      order.statusHistory = [...(order.statusHistory || []), { status: 'RETIRADO', at: order.updatedAt, by: this.getCurrentUser().name }];
+      this.saveCatalog(catalog);
+      return { success: true, sale: existing };
+    }
+
+    const products = this.getProducts();
+    const items: Sale['items'] = order.items.map((item) => {
+      const prod = products.find((p) => p.id === item.productId);
+      return {
+        productId: item.productId,
+        productName: item.productName,
+        code: item.code || prod?.code || '',
+        unitPrice: item.unitPrice,
+        costPrice: prod?.costPrice || 0,
+        quantity: item.quantity,
+        discount: 0,
+        total: item.total,
+        size: item.size,
+        color: item.color,
+      };
+    });
+    const received = paymentMethod === 'DINHEIRO' ? (amountReceived ?? order.total) : order.total;
+    if (received < order.total) {
+      return { success: false, error: 'Valor recebido menor que o total do pedido.' };
+    }
+    const result = this.createSale({
+      items,
+      payments: [{ method: paymentMethod, amount: order.total }],
+      subtotal: order.total,
+      discountTotal: 0,
+      total: order.total,
+      customerName: order.customerName,
+      amountReceived: received,
+      change: Math.max(0, received - order.total),
+      catalogOrderId: order.id,
+      catalogOrderNumber: order.number,
+    });
+    if (!result.success || !result.sale) return { success: false, error: result.error };
+
+    const fresh = this.getCatalog();
+    const freshOrder = fresh.orders.find((o) => o.id === orderId);
+    if (freshOrder) {
+      freshOrder.paymentStatus = 'PAGO';
+      freshOrder.paymentMethod = paymentMethod;
+      freshOrder.saleId = result.sale.id;
+      freshOrder.saleNumber = result.sale.saleNumber;
+      freshOrder.status = 'RETIRADO';
+      freshOrder.updatedAt = new Date().toISOString();
+      freshOrder.statusHistory = [...(freshOrder.statusHistory || []), { status: 'RETIRADO', at: freshOrder.updatedAt, by: this.getCurrentUser().name }];
+      this.saveCatalog(fresh);
+    }
+    this.addAuditLog('CATALOGO_PEDIDO_PAGO', 'Catálogo Digital', order.id,
+      `Pedido ${order.number} pago presencialmente (${paymentMethod}) e retirado. Venda #${result.sale.saleNumber}.`);
+    return { success: true, sale: result.sale };
   }
 
   public resetToFactory(): void {
