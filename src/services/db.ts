@@ -1,4 +1,5 @@
 import { api, ApiError } from './api';
+import { summarizeClosing } from './closingSummary';
 import {
   PERMISSION_LABELS, PermissionSubject, effectivePermission, legacySellerToOverrides,
   sanitizeOverrides, validateDiscount,
@@ -23,6 +24,8 @@ import {
   CatalogConfig,
   CatalogOrder,
   CatalogOrderStatus,
+  CatalogPixConfig,
+  CatalogFinancialStatus,
   EMPTY_CATALOG,
   PickupLocation,
 } from '../types';
@@ -1711,6 +1714,7 @@ class DatabaseService {
       status = 'FALTA';
     }
 
+    const summary = summarizeClosing(sales, this.getCatalog().orders);
     const closingId = 'close_' + Date.now();
     const closing: CashClosing = {
       id: closingId,
@@ -1729,6 +1733,18 @@ class DatabaseService {
       totalSangrias,
       totalExpenses,
       totalSales: totalCashSales + totalPixSales + totalDebitSales + totalCreditSales + totalOtherSales,
+      totalPdvSales: summary.pdv.total,
+      totalCatalogSales: summary.catalog.total,
+      pdvCashSales: summary.pdv.DINHEIRO,
+      pdvPixSales: summary.pdv.PIX,
+      pdvCardSales: Math.round((summary.pdv.DEBITO + summary.pdv.CREDITO) * 100) / 100,
+      catalogPixSales: summary.catalog.PIX,
+      catalogCashSales: summary.catalog.DINHEIRO,
+      catalogCardSales: Math.round((summary.catalog.DEBITO + summary.catalog.CREDITO) * 100) / 100,
+      catalogOtherSales: summary.catalog.OUTROS,
+      catalogOrdersCount: summary.catalogOrdersCount,
+      catalogPaidCount: summary.catalogPaidCount,
+      catalogPendingCount: summary.catalogPendingCount,
       expectedDrawerCash,
       reportedDrawerCash,
       difference,
@@ -1784,6 +1800,11 @@ class DatabaseService {
     change?: number;
     catalogOrderId?: string;
     catalogOrderNumber?: string;
+    origin?: Sale['origin'];
+    pickupLocationId?: string;
+    pickupLocationName?: string;
+    /** Pix do catálogo aprovado com caixa fechado: venda pendente de conciliação. */
+    allowNoCashRegister?: boolean;
   }): { success: boolean; sale?: Sale; error?: string } {
     if (!this.hasCurrentPermission('pdv.sell')) {
       return { success: false, error: 'Você não tem permissão para realizar vendas.' };
@@ -1795,7 +1816,7 @@ class DatabaseService {
       return { success: false, error: discountCheck.error || 'Desconto acima do limite autorizado.' };
     }
     const activeRegister = this.getActiveCashRegister();
-    if (!activeRegister) {
+    if (!activeRegister && !params.allowNoCashRegister) {
       return {
         success: false,
         error: 'O caixa está FECHADO. É obrigatório abrir o caixa antes de realizar qualquer venda!',
@@ -1907,7 +1928,7 @@ class DatabaseService {
       id: saleId,
       saleNumber: nextSaleNum,
       date: new Date().toISOString(),
-      cashRegisterId: activeRegister.id,
+      cashRegisterId: activeRegister?.id || '',
       userId: currentUser.id,
       userName: currentUser.name,
       sellerId: resolvedSellerId,
@@ -1926,6 +1947,10 @@ class DatabaseService {
       change: params.change,
       catalogOrderId: params.catalogOrderId,
       catalogOrderNumber: params.catalogOrderNumber,
+      origin: params.origin || (params.catalogOrderId ? 'CATALOGO_DIGITAL' : 'PDV'),
+      pickupLocationId: params.pickupLocationId,
+      pickupLocationName: params.pickupLocationName,
+      reconciliationStatus: activeRegister ? 'CONCILIADA' : 'PENDENTE_CONCILIACAO',
       status: 'CONCLUIDA',
       createdAt: new Date().toISOString(),
     };
@@ -1933,8 +1958,10 @@ class DatabaseService {
     allSales.unshift(newSale);
     this.set(STORAGE_KEYS.SALES, allSales);
 
-    // Register cash movements for each payment
+    // Register cash movements for each payment (sem caixa aberto, a venda
+    // Pix do catálogo fica pendente de conciliação, sem movimento retroativo)
     for (const p of params.payments) {
+      if (!activeRegister) break;
       this.recordCashMovement({
         cashRegisterId: activeRegister.id,
         type: 'VENDA',
@@ -1962,11 +1989,13 @@ class DatabaseService {
 
   public cancelSale(saleId: string, reason: string): { success: boolean; error?: string } {
     const currentUser = this.getCurrentUser();
-    if (!this.hasCurrentPermission('pdv.cancelSale')) {
+    const sales = this.getSales();
+    const target = sales.find((saleItem) => saleItem.id === saleId);
+    if (!this.hasCurrentPermission('pdv.cancelSale')
+      && !(target?.catalogOrderId && this.hasCurrentPermission('catalog.approvePayment'))) {
       return { success: false, error: 'Você não tem permissão para cancelar vendas.' };
     }
 
-    const sales = this.getSales();
     const index = sales.findIndex((s) => s.id === saleId);
     if (index < 0) return { success: false, error: 'Venda não encontrada.' };
 
@@ -2121,6 +2150,7 @@ class DatabaseService {
       enabled: !!raw?.enabled,
       token: typeof raw?.token === 'string' ? raw.token : '',
       pickupLocations: Array.isArray(raw?.pickupLocations) ? raw.pickupLocations : [],
+      pix: raw?.pix && typeof raw.pix === 'object' ? raw.pix : undefined,
       orders: Array.isArray(raw?.orders) ? raw.orders : [],
       nextOrderNumber: Number(raw?.nextOrderNumber) > 0 ? Number(raw.nextOrderNumber) : 1,
     };
@@ -2203,7 +2233,10 @@ class DatabaseService {
       return { success: false, error: 'Pedido já finalizado; o status não pode mais mudar.' };
     }
     if (status === 'RETIRADO' && order.paymentStatus !== 'PAGO') {
-      return { success: false, error: 'Registre o pagamento no caixa antes de marcar como retirado.' };
+      return { success: false, error: 'Registre o pagamento antes de marcar como retirado.' };
+    }
+    if (status === 'CANCELADO' && order.paymentStatus === 'PAGO') {
+      return { success: false, error: 'Pedido pago só é cancelado com reembolso registrado.' };
     }
     order.status = status;
     order.updatedAt = new Date().toISOString();
@@ -2275,6 +2308,9 @@ class DatabaseService {
       change: Math.max(0, received - order.total),
       catalogOrderId: order.id,
       catalogOrderNumber: order.number,
+      origin: 'CATALOGO_DIGITAL',
+      pickupLocationId: order.pickupLocationId,
+      pickupLocationName: order.pickupLocationName,
     });
     if (!result.success || !result.sale) return { success: false, error: result.error };
 
@@ -2282,6 +2318,9 @@ class DatabaseService {
     const freshOrder = fresh.orders.find((o) => o.id === orderId);
     if (freshOrder) {
       freshOrder.paymentStatus = 'PAGO';
+      freshOrder.financialStatus = 'PAGAMENTO_APROVADO';
+      freshOrder.financialHistory = [...(freshOrder.financialHistory || []),
+        { status: 'PAGAMENTO_APROVADO', at: new Date().toISOString(), by: this.getCurrentUser().name }];
       freshOrder.paymentMethod = paymentMethod;
       freshOrder.saleId = result.sale.id;
       freshOrder.saleNumber = result.sale.saleNumber;
@@ -2293,6 +2332,231 @@ class DatabaseService {
     this.addAuditLog('CATALOGO_PEDIDO_PAGO', 'Catálogo Digital', order.id,
       `Pedido ${order.number} pago presencialmente (${paymentMethod}) e retirado. Venda #${result.sale.saleNumber}.`);
     return { success: true, sale: result.sale };
+  }
+
+
+  /** Pix da empresa exibido no catálogo (só Administrador). */
+  public saveCatalogPixConfig(pix: CatalogPixConfig | null): { success: boolean; error?: string } {
+    if (!this.hasCurrentPermission('catalog.configure')) {
+      return { success: false, error: 'Só o administrador configura o Pix da loja.' };
+    }
+    const catalog = this.getCatalog();
+    if (pix) {
+      const key = pix.key.trim();
+      const beneficiary = pix.beneficiary.trim();
+      if (!key || !beneficiary) {
+        return { success: false, error: 'Informe a chave Pix e o nome do beneficiário.' };
+      }
+      catalog.pix = {
+        key: key.slice(0, 140),
+        beneficiary: beneficiary.slice(0, 80),
+        bank: pix.bank?.trim().slice(0, 60) || undefined,
+        city: pix.city?.trim().slice(0, 40) || undefined,
+      };
+    } else {
+      catalog.pix = undefined;
+    }
+    this.saveCatalog(catalog);
+    this.addAuditLog('CATALOGO_PIX_CONFIGURADO', 'Catálogo Digital', undefined,
+      pix ? 'Chave Pix da loja configurada para o Catálogo Digital.' : 'Pix do Catálogo Digital removido; opção Pix indisponível.');
+    return { success: true };
+  }
+
+  private catalogOrderItems(order: CatalogOrder): Sale['items'] {
+    const products = this.getProducts();
+    return order.items.map((item) => {
+      const prod = products.find((prodItem) => prodItem.id === item.productId);
+      return {
+        productId: item.productId,
+        productName: item.productName,
+        code: item.code || prod?.code || '',
+        unitPrice: item.unitPrice,
+        costPrice: prod?.costPrice || 0,
+        quantity: item.quantity,
+        discount: 0,
+        total: item.total,
+        size: item.size,
+        color: item.color,
+      };
+    });
+  }
+
+  private setOrderFinancial(order: CatalogOrder, status: CatalogFinancialStatus, reason?: string): void {
+    order.financialStatus = status;
+    order.updatedAt = new Date().toISOString();
+    order.financialHistory = [...(order.financialHistory || []),
+      { status, at: order.updatedAt, by: this.getCurrentUser().name, ...(reason ? { reason } : {}) }];
+  }
+
+  /** Coloca o comprovante Pix em análise (não aprova o pagamento). */
+  public markCatalogPaymentAnalysis(orderId: string): { success: boolean; error?: string } {
+    if (!this.hasCurrentPermission('catalog.approvePayment')) {
+      return { success: false, error: 'Você não tem permissão para conferir pagamentos Pix.' };
+    }
+    const catalog = this.getCatalog();
+    const order = catalog.orders.find((o) => o.id === orderId);
+    if (!order) return { success: false, error: 'Pedido não encontrado.' };
+    if (order.paymentStatus === 'PAGO') return { success: false, error: 'Pagamento já aprovado.' };
+    this.setOrderFinancial(order, 'PAGAMENTO_EM_ANALISE');
+    order.paymentReview = { action: 'EM_ANALISE', by: this.getCurrentUser().name, byId: this.getCurrentUser().id, at: order.updatedAt };
+    this.saveCatalog(catalog);
+    this.addAuditLog('CATALOGO_PIX_EM_ANALISE', 'Catálogo Digital', order.id,
+      `Comprovante Pix do pedido ${order.number} em análise por ${this.getCurrentUser().name}.`);
+    return { success: true };
+  }
+
+  /**
+   * Aprova o Pix conferido: registra a venda origem Catálogo Digital forma
+   * PIX uma única vez (baixa de estoque + financeiro). Com caixa aberto,
+   * entra nele; com caixa fechado, fica pendente de conciliação — nunca
+   * retroativo em caixa encerrado e nunca como dinheiro de gaveta.
+   */
+  public approveCatalogPixPayment(
+    orderId: string,
+    transactionId?: string,
+  ): { success: boolean; error?: string; sale?: Sale; pendingReconciliation?: boolean } {
+    if (!this.hasCurrentPermission('catalog.approvePayment')) {
+      return { success: false, error: 'Você não tem permissão para aprovar pagamentos Pix.' };
+    }
+    const catalog = this.getCatalog();
+    const order = catalog.orders.find((o) => o.id === orderId);
+    if (!order) return { success: false, error: 'Pedido não encontrado.' };
+    if (order.paymentOption !== 'PIX') return { success: false, error: 'Este pedido é de pagamento presencial.' };
+    if (order.status === 'CANCELADO') return { success: false, error: 'Pedido cancelado não pode ser aprovado.' };
+    const existing = this.getSales().find((sale) => sale.catalogOrderId === order.id && sale.status === 'CONCLUIDA');
+    if (order.paymentStatus === 'PAGO' || existing) {
+      return { success: false, error: 'Pagamento já aprovado; aprovação duplicada bloqueada.', sale: existing };
+    }
+    const activeRegister = this.getActiveCashRegister();
+    const result = this.createSale({
+      items: this.catalogOrderItems(order),
+      payments: [{ method: 'PIX', amount: order.total }],
+      subtotal: order.total,
+      discountTotal: 0,
+      total: order.total,
+      customerName: order.customerName,
+      catalogOrderId: order.id,
+      catalogOrderNumber: order.number,
+      origin: 'CATALOGO_DIGITAL',
+      pickupLocationId: order.pickupLocationId,
+      pickupLocationName: order.pickupLocationName,
+      allowNoCashRegister: true,
+    });
+    if (!result.success || !result.sale) return { success: false, error: result.error };
+
+    const fresh = this.getCatalog();
+    const freshOrder = fresh.orders.find((o) => o.id === orderId);
+    if (freshOrder) {
+      const now = new Date().toISOString();
+      freshOrder.paymentStatus = 'PAGO';
+      freshOrder.paymentMethod = 'PIX';
+      freshOrder.saleId = result.sale.id;
+      freshOrder.saleNumber = result.sale.saleNumber;
+      freshOrder.paymentReview = {
+        action: 'APROVADO', by: this.getCurrentUser().name, byId: this.getCurrentUser().id,
+        at: now, amount: order.total, method: 'PIX',
+        ...(transactionId?.trim() ? { transactionId: transactionId.trim().slice(0, 80) } : {}),
+      };
+      this.setOrderFinancial(freshOrder, 'PAGAMENTO_APROVADO');
+      this.saveCatalog(fresh);
+    }
+    this.addAuditLog('CATALOGO_PIX_APROVADO', 'Catálogo Digital', order.id,
+      `Pix do pedido ${order.number} aprovado por ${this.getCurrentUser().name}. Venda #${result.sale.saleNumber} origem Catálogo Digital (PIX)${activeRegister ? ' no caixa aberto' : ' pendente de conciliação (caixa fechado)'}.`);
+    return { success: true, sale: result.sale, pendingReconciliation: !activeRegister };
+  }
+
+  /** Recusa o comprovante com motivo; cliente pode enviar outro. */
+  public rejectCatalogPixPayment(orderId: string, reason: string): { success: boolean; error?: string } {
+    if (!this.hasCurrentPermission('catalog.approvePayment')) {
+      return { success: false, error: 'Você não tem permissão para recusar pagamentos Pix.' };
+    }
+    if (!reason.trim()) return { success: false, error: 'Informe o motivo da recusa.' };
+    const catalog = this.getCatalog();
+    const order = catalog.orders.find((o) => o.id === orderId);
+    if (!order) return { success: false, error: 'Pedido não encontrado.' };
+    if (order.paymentStatus === 'PAGO') return { success: false, error: 'Pagamento já aprovado não pode ser recusado.' };
+    order.paymentReview = {
+      action: 'RECUSADO', by: this.getCurrentUser().name, byId: this.getCurrentUser().id,
+      at: new Date().toISOString(), reason: reason.trim().slice(0, 300),
+    };
+    this.setOrderFinancial(order, 'PAGAMENTO_RECUSADO', reason.trim());
+    this.saveCatalog(catalog);
+    this.addAuditLog('CATALOGO_PIX_RECUSADO', 'Catálogo Digital', order.id,
+      `Comprovante Pix do pedido ${order.number} recusado por ${this.getCurrentUser().name}. Motivo: ${reason.trim()}`);
+    return { success: true };
+  }
+
+  /** Reembolso de Pix aprovado: cancela a venda ligada e o pedido. */
+  public refundCatalogPixPayment(orderId: string, reason: string): { success: boolean; error?: string } {
+    if (!this.hasCurrentPermission('catalog.approvePayment')) {
+      return { success: false, error: 'Você não tem permissão para registrar reembolso.' };
+    }
+    const catalog = this.getCatalog();
+    const order = catalog.orders.find((o) => o.id === orderId);
+    if (!order) return { success: false, error: 'Pedido não encontrado.' };
+    if (order.financialStatus !== 'PAGAMENTO_APROVADO' || order.paymentStatus !== 'PAGO') {
+      return { success: false, error: 'Só pagamento aprovado pode ser reembolsado.' };
+    }
+    const sale = this.getSales().find((saleItem) => saleItem.catalogOrderId === order.id && saleItem.status === 'CONCLUIDA');
+    if (sale) {
+      const cancelled = this.cancelSale(sale.id, `Reembolso Pix pedido ${order.number}: ${reason.trim() || 'solicitado'}`);
+      if (!cancelled.success) return cancelled;
+    }
+    const fresh = this.getCatalog();
+    const freshOrder = fresh.orders.find((o) => o.id === orderId);
+    if (freshOrder) {
+      freshOrder.status = 'CANCELADO';
+      freshOrder.paymentReview = {
+        action: 'REEMBOLSO', by: this.getCurrentUser().name, byId: this.getCurrentUser().id,
+        at: new Date().toISOString(), amount: order.total, method: 'PIX',
+        reason: reason.trim().slice(0, 300) || undefined,
+      };
+      this.setOrderFinancial(freshOrder, 'REEMBOLSO', reason.trim() || undefined);
+      freshOrder.statusHistory = [...(freshOrder.statusHistory || []),
+        { status: 'CANCELADO', at: freshOrder.updatedAt, by: this.getCurrentUser().name }];
+      this.saveCatalog(fresh);
+    }
+    this.addAuditLog('CATALOGO_PIX_REEMBOLSO', 'Catálogo Digital', order.id,
+      `Reembolso do Pix do pedido ${order.number} registrado por ${this.getCurrentUser().name}.`);
+    return { success: true };
+  }
+
+  /** Vendas Pix do catálogo aguardando conciliação num caixa aberto. */
+  public getPendingReconciliationSales(): Sale[] {
+    return this.getSales().filter(
+      (sale) => sale.status === 'CONCLUIDA' && sale.reconciliationStatus === 'PENDENTE_CONCILIACAO',
+    );
+  }
+
+  /** Concilia a venda Pix pendente no caixa aberto, sem duplicar valor. */
+  public conciliateCatalogSale(saleId: string): { success: boolean; error?: string } {
+    if (!this.hasCurrentPermission('catalog.approvePayment')) {
+      return { success: false, error: 'Você não tem permissão para conciliar vendas do catálogo.' };
+    }
+    const activeRegister = this.getActiveCashRegister();
+    if (!activeRegister) return { success: false, error: 'Abra o caixa para conciliar a venda Pix.' };
+    const sales = this.getSales();
+    const sale = sales.find((saleItem) => saleItem.id === saleId);
+    if (!sale || sale.reconciliationStatus !== 'PENDENTE_CONCILIACAO' || sale.status !== 'CONCLUIDA') {
+      return { success: false, error: 'Venda pendente de conciliação não encontrada.' };
+    }
+    sale.cashRegisterId = activeRegister.id;
+    sale.reconciliationStatus = 'CONCILIADA';
+    this.set(STORAGE_KEYS.SALES, sales);
+    for (const payment of sale.payments) {
+      this.recordCashMovement({
+        cashRegisterId: activeRegister.id,
+        type: 'VENDA',
+        direction: 'IN',
+        amount: payment.amount,
+        paymentMethod: payment.method,
+        reason: `Venda #${sale.saleNumber} (${payment.method}) - Catálogo Digital ${sale.catalogOrderNumber || ''} conciliada`,
+        referenceId: sale.id,
+      });
+    }
+    this.addAuditLog('CATALOGO_PIX_CONCILIADO', 'Catálogo Digital', sale.catalogOrderId,
+      `Venda #${sale.saleNumber} do pedido ${sale.catalogOrderNumber || ''} conciliada no caixa aberto por ${this.getCurrentUser().name}.`);
+    return { success: true };
   }
 
   public resetToFactory(): void {

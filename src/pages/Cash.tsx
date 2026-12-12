@@ -20,6 +20,7 @@ import { useAuth } from '../context/AuthContext';
 import { db } from '../services/db';
 import { CashRegister, CashMovement } from '../types';
 import { downloadClosingPdf } from '../services/pdf';
+import { summarizeClosing } from '../services/closingSummary';
 import { StoreLogo } from '../components/common/BrandLogo';
 
 export const Cash: React.FC = () => {
@@ -27,6 +28,12 @@ export const Cash: React.FC = () => {
   const { currentUser, hasPermission } = useAuth();
   const registers = db.getCashRegisters();
   const closings = db.getCashClosings();
+  const liveSummary = summarizeClosing(
+    activeRegister
+      ? db.getSales().filter((sale) => sale.cashRegisterId === activeRegister.id && sale.status === 'CONCLUIDA')
+      : [],
+    db.getCatalog().orders,
+  );
 
   // Modals
   const [isOpenModalOpen, setIsOpenModalOpen] = useState(false);
@@ -634,6 +641,14 @@ export const Cash: React.FC = () => {
                   <div>Sangrias Efetuadas: - R$ {drawerStats.totalSangrias.toFixed(2)}</div>
                   <div>Suprimentos: + R$ {drawerStats.totalSuprimentos.toFixed(2)}</div>
                 </div>
+                <div className="pt-2 border-t border-stone-200 space-y-1 text-[11px] text-stone-600">
+                  <div className="font-semibold text-stone-800">Resumo por origem</div>
+                  <div className="flex justify-between"><span>Vendas PDV</span><span>R$ {liveSummary.pdv.total.toFixed(2)}</span></div>
+                  <div className="flex justify-between"><span>Vendas Catálogo Digital (Pix R$ {liveSummary.catalog.PIX.toFixed(2)} · presencial R$ {(liveSummary.catalog.total - liveSummary.catalog.PIX).toFixed(2)})</span><span>R$ {liveSummary.catalog.total.toFixed(2)}</span></div>
+                  <div className="flex justify-between font-bold text-stone-900"><span>Total geral de vendas pagas</span><span>R$ {liveSummary.totalSales.toFixed(2)}</span></div>
+                  <div className="flex justify-between"><span>Pedidos do catálogo pagos / pendentes</span><span>{liveSummary.catalogPaidCount} / {liveSummary.catalogPendingCount}</span></div>
+                  <p className="text-stone-400">Pedido aguardando pagamento ou com comprovante pendente não entra no fechamento. Pix não é dinheiro de gaveta.</p>
+                </div>
 
                 <div className="pt-2 border-t border-stone-200 flex justify-between font-bold text-xs text-stone-900">
                   <span>Dinheiro Esperado em Gaveta:</span>
@@ -775,6 +790,18 @@ export const Cash: React.FC = () => {
                       <span>R$ {(closing?.totalSales || 0).toFixed(2)}</span>
                     </div>
                   </div>
+
+                  {closing && (
+                    <div className="border-b py-2 space-y-1">
+                      <div className="font-bold text-stone-800">Resumo por origem:</div>
+                      <div className="flex justify-between"><span>Vendas PDV:</span><span>R$ {(closing.totalPdvSales ?? closing.totalSales).toFixed(2)}</span></div>
+                      <div className="flex justify-between"><span>Catálogo — Pix:</span><span>R$ {(closing.catalogPixSales || 0).toFixed(2)}</span></div>
+                      <div className="flex justify-between"><span>Catálogo — presencial dinheiro:</span><span>R$ {(closing.catalogCashSales || 0).toFixed(2)}</span></div>
+                      <div className="flex justify-between"><span>Catálogo — presencial cartão:</span><span>R$ {(closing.catalogCardSales || 0).toFixed(2)}</span></div>
+                      <div className="flex justify-between font-bold"><span>Total Catálogo Digital:</span><span>R$ {(closing.totalCatalogSales || 0).toFixed(2)}</span></div>
+                      <div className="flex justify-between"><span>Pedidos catálogo pagos / pendentes:</span><span>{closing.catalogPaidCount || 0} / {closing.catalogPendingCount || 0}</span></div>
+                    </div>
+                  )}
 
                   <div className="space-y-1">
                     <div className="flex justify-between">

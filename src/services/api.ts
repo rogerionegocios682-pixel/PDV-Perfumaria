@@ -110,6 +110,11 @@ export const api = {
     request<PublicCatalog>(`/catalogo/${encodeURIComponent(catalogToken)}`),
   publicCatalogOrder: (catalogToken: string, body: PublicOrderInput) =>
     request<{ ok: boolean; order: PublicOrderConfirmation }>(`/catalogo/${encodeURIComponent(catalogToken)}/pedidos`, { method: 'POST', body }),
+  publicCatalogReceipt: (catalogToken: string, orderId: string, body: { accessToken: string; receipt: PublicReceiptInput }) =>
+    request<{ ok: boolean; order: PublicOrderConfirmation }>(
+      `/catalogo/${encodeURIComponent(catalogToken)}/pedidos/${encodeURIComponent(orderId)}/comprovante`,
+      { method: 'POST', body },
+    ),
 };
 
 export interface PublicCatalogProduct {
@@ -123,9 +128,17 @@ export interface PublicCatalogProduct {
   sizes: { size: string; available: boolean }[];
 }
 
+export interface PublicReceiptInput {
+  fileName: string;
+  mime: 'image/jpeg' | 'image/png' | 'application/pdf';
+  dataUrl: string;
+}
+
 export interface PublicCatalog {
   ok: boolean;
   store: { name: string; logoDataUrl?: string; phone?: string; whatsapp?: string };
+  /** Pix cadastrado pela empresa; null = Pix indisponível no catálogo. */
+  pix: { key: string; beneficiary: string; bank?: string; city?: string } | null;
   pickupLocations: { id: string; name: string; address: string; neighborhood?: string; city?: string; reference?: string }[];
   products: PublicCatalogProduct[];
 }
@@ -137,6 +150,8 @@ export interface PublicOrderInput {
   pickupLocationId: string;
   pickupReference?: string;
   clientOrderKey: string;
+  paymentOption: 'PIX' | 'PRESENCIAL';
+  receipt?: PublicReceiptInput;
   items: { productId: string; quantity: number; size?: string }[];
 }
 
@@ -149,5 +164,12 @@ export interface PublicOrderConfirmation {
   total: number;
   status: string;
   paymentStatus: string;
+  paymentOption: 'PIX' | 'PRESENCIAL';
+  financialStatus: string;
+  hasReceipt: boolean;
+  /** Token do próprio pedido, só na criação (anexar comprovante depois). */
+  orderId?: string;
+  accessToken?: string;
+  pix?: { key: string; beneficiary: string; bank?: string; payload: string } | null;
   createdAt: string;
 }
