@@ -45,6 +45,7 @@ let persistChain = Promise.resolve();
 let lastPersistError = null;
 let memoryDb = null;
 let pgPool = null;
+let pgPoolPromise = null;
 let tableReadyPromise = null;
 
 function cleanConnectionString(value) {
@@ -138,12 +139,14 @@ function sanitizeErrorCode(code) {
 // Categoria do erro sem expor segredo: nunca devolve a mensagem crua do
 // pg/Node (que pode conter pedaços do endereço), só categoria + código.
 function databaseErrorInfo(err, rawConnectionString) {
+  // Erro já categorizado (ex.: de um candidato específico) tem prioridade:
+  // outro candidato com placeholder não pode mascarar o erro real.
+  if (err && typeof err === 'object' && err.categoria && DATABASE_ERROR_MESSAGES[err.categoria]) {
+    return { categoria: err.categoria, codigoErro: sanitizeErrorCode(err.codigoErro ?? err.code) };
+  }
   const raw = rawConnectionString ?? getSupabaseDatabaseUrl();
   if (hasUnreplacedPasswordPlaceholder(raw)) {
     return { categoria: 'senha_nao_trocada', codigoErro: null };
-  }
-  if (err && typeof err === 'object' && err.categoria && DATABASE_ERROR_MESSAGES[err.categoria]) {
-    return { categoria: err.categoria, codigoErro: sanitizeErrorCode(err.codigoErro ?? err.code) };
   }
   const code = sanitizeErrorCode(err?.code);
   const message = String(err?.message || err || '').toLowerCase();
@@ -165,28 +168,39 @@ function databaseErrorInfo(err, rawConnectionString) {
   return { categoria, codigoErro: code };
 }
 
-function wrapDatabaseError(err) {
-  const info = databaseErrorInfo(err);
+function wrapDatabaseError(err, rawConnectionString) {
+  const info = databaseErrorInfo(err, rawConnectionString);
   const wrapped = new Error(DATABASE_ERROR_MESSAGES[info.categoria]);
   wrapped.categoria = info.categoria;
   wrapped.codigoErro = info.codigoErro;
   return wrapped;
 }
 
-function getSupabaseDatabaseUrl() {
-  // À prova de nome da variável: a tela da Vercel traduzida pode salvar o
-  // nome traduzido ou outro nome qualquer. Primeiro os nomes conhecidos,
-  // depois varre todo o ambiente atrás da URI do pooler do Supabase.
-  const known = cleanConnectionString(
-    process.env.SUPABASE_DATABASE_URL ||
-    process.env.URL_DO_BANCO_DE_DADOS_SUPABASE
-  );
-  if (known) return known;
-  for (const value of Object.values(process.env)) {
-    const found = cleanConnectionString(value);
-    if (found && /supabase\.(com|co)/.test(found)) return found;
+// Todos os endereços candidatos, em ordem de preferência. Pode haver
+// variáveis antigas com endereço velho (ex.: URL_DO_BANCO_DE_DADOS_SUPABASE
+// de uma tentativa anterior) ao lado da atual (gestao_pdv): coletamos
+// todas e testamos conectar em cada uma até uma funcionar, em vez de
+// travar na primeira que aparece. À prova de nome: a tela da Vercel
+// traduzida pode salvar o nome traduzido ou outro nome qualquer, então
+// depois dos nomes conhecidos varremos todo o ambiente.
+function getSupabaseDatabaseUrls() {
+  const candidatos = [];
+  const adicionar = (valor) => {
+    const limpo = cleanConnectionString(valor);
+    if (limpo && !candidatos.includes(limpo)) candidatos.push(limpo);
+  };
+  adicionar(process.env.gestao_pdv);
+  adicionar(process.env.SUPABASE_DATABASE_URL);
+  adicionar(process.env.URL_DO_BANCO_DE_DADOS_SUPABASE);
+  for (const nome of Object.keys(process.env).sort()) {
+    const found = cleanConnectionString(process.env[nome]);
+    if (found && /supabase\.(com|co)/.test(found)) adicionar(found);
   }
-  return null;
+  return candidatos;
+}
+
+function getSupabaseDatabaseUrl() {
+  return getSupabaseDatabaseUrls()[0] || null;
 }
 
 function isSupabaseConfigured() {
@@ -221,29 +235,66 @@ function getDatabaseBackendInfo() {
   };
 }
 
+// Quando nenhum candidato conecta, o health reporta o erro do candidato
+// preferido — salvo se algum chegou ao servidor e teve a autenticação
+// recusada, que é o diagnóstico mais conclusivo (senha errada).
+
 async function getPgPool() {
   if (pgPool) return pgPool;
-  const rawConnectionString = getSupabaseDatabaseUrl();
-  if (hasUnreplacedPasswordPlaceholder(rawConnectionString)) {
-    throw wrapDatabaseError(new Error('senha_nao_trocada'));
+  if (!pgPoolPromise) {
+    pgPoolPromise = (async () => {
+      const candidatos = getSupabaseDatabaseUrls();
+      const { default: pg } = await import('pg');
+      let primeiroErro = null;
+      let erroAutenticacao = null;
+      const registrarErro = (info) => {
+        if (!primeiroErro) primeiroErro = info;
+        if (info.categoria === 'autenticacao_recusada' && !erroAutenticacao) erroAutenticacao = info;
+      };
+      for (const rawConnectionString of candidatos) {
+        if (hasUnreplacedPasswordPlaceholder(rawConnectionString)) {
+          registrarErro({ categoria: 'senha_nao_trocada', codigoErro: null });
+          continue;
+        }
+        const connectionString = normalizeConnectionString(rawConnectionString);
+        const isLocal = /@(localhost|127\.0\.0\.1)([:/]|$)/.test(connectionString || '');
+        const pool = new pg.Pool({
+          connectionString,
+          // O pooler do Supabase exige SSL; a verificação da cadeia é relaxada
+          // porque o certificado do pooler não valida com a CA padrão do Node.
+          ssl: isLocal ? false : { rejectUnauthorized: false },
+          max: 1,
+          idleTimeoutMillis: 10_000,
+          // Curto para caber testar vários candidatos no tempo do health.
+          connectionTimeoutMillis: 4_000,
+          query_timeout: 4_000,
+        });
+        pool.on('error', (err) => {
+          const info = databaseErrorInfo(err, rawConnectionString);
+          console.error('[PDV] Erro no pool do Supabase:', info.categoria, info.codigoErro || '');
+        });
+        try {
+          await pool.query('SELECT 1');
+          pgPool = pool;
+          return pool;
+        } catch (err) {
+          registrarErro(databaseErrorInfo(err, rawConnectionString));
+          await pool.end().catch(() => {});
+        }
+      }
+      const melhorErro = erroAutenticacao || primeiroErro;
+      const wrapped = new Error(DATABASE_ERROR_MESSAGES[melhorErro?.categoria || 'outro']);
+      wrapped.categoria = melhorErro?.categoria || 'outro';
+      wrapped.codigoErro = melhorErro?.codigoErro || null;
+      throw wrapped;
+    })().catch((err) => {
+      // Sem candidato bom agora: limpa para a próxima requisição tentar
+      // de novo (ex.: depois de corrigir a variável e reimplantar).
+      pgPoolPromise = null;
+      throw err;
+    });
   }
-  const { default: pg } = await import('pg');
-  const connectionString = normalizeConnectionString(rawConnectionString);
-  const isLocal = /@(localhost|127\.0\.0\.1)([:/]|$)/.test(connectionString || '');
-  pgPool = new pg.Pool({
-    connectionString,
-    // O pooler do Supabase exige SSL; a verificação da cadeia é relaxada
-    // porque o certificado do pooler não valida com a CA padrão do Node.
-    ssl: isLocal ? false : { rejectUnauthorized: false },
-    max: 1,
-    idleTimeoutMillis: 10_000,
-    connectionTimeoutMillis: 10_000,
-  });
-  pgPool.on('error', (err) => {
-    const info = databaseErrorInfo(err);
-    console.error('[PDV] Erro no pool do Supabase:', info.categoria, info.codigoErro || '');
-  });
-  return pgPool;
+  return pgPoolPromise;
 }
 
 async function ensureStateTable() {
@@ -448,8 +499,11 @@ function getAuthSecrets() {
   };
   const envSecret = process.env.AUTH_SECRET?.trim();
   if (envSecret && envSecret.length >= 32) adicionar(envSecret);
-  const supabaseUrl = getSupabaseDatabaseUrl();
-  if (supabaseUrl) adicionar(deriveAuthSecret(supabaseUrl, 'supabase'));
+  // Deriva de todos os candidatos: o token continua válido qualquer que
+  // seja o endereço que conectar (e se uma variável antiga sair depois).
+  for (const supabaseUrl of getSupabaseDatabaseUrls()) {
+    adicionar(deriveAuthSecret(supabaseUrl, 'supabase'));
+  }
   if (envSecret) adicionar(envSecret);
   return candidatos;
 }
@@ -1051,4 +1105,5 @@ export const __test__ = {
   normalizeConnectionString,
   hasUnreplacedPasswordPlaceholder,
   databaseErrorInfo,
+  getSupabaseDatabaseUrls,
 };

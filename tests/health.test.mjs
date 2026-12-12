@@ -24,7 +24,7 @@ async function callHealth() {
   return { status: res.statusCode, json, raw: res.body };
 }
 
-const { normalizeConnectionString, databaseErrorInfo } = __test__;
+const { normalizeConnectionString, databaseErrorInfo, getSupabaseDatabaseUrls } = __test__;
 
 // Senha com caracteres especiais sem codificação é recodificada.
 const normalized = normalizeConnectionString(
@@ -75,6 +75,34 @@ check('health conexao recusada nao e 500', healthRefused.status === 200, String(
 check('health conexao recusada backend erro', healthRefused.json.backend === 'erro');
 check('health conexao recusada categoria', healthRefused.json.categoriaErro === 'conexao_recusada', JSON.stringify(healthRefused.json));
 check('health nao expoe senha', !healthRefused.raw.includes('p@ss') && !healthRefused.raw.includes('word'));
+
+// Vários candidatos: gestao_pdv primeiro, depois SUPABASE_DATABASE_URL,
+// depois a variável antiga e qualquer outra; duplicados saem.
+process.env.gestao_pdv = 'postgresql://u:nova@a.pooler.supabase.com:6543/postgres';
+process.env.SUPABASE_DATABASE_URL = 'postgresql://u:meio@b.pooler.supabase.com:6543/postgres';
+process.env.URL_DO_BANCO_DE_DADOS_SUPABASE = 'postgresql://u:velha@c.pooler.supabase.com:6543/postgres';
+process.env.OUTRA_VARIAVEL = 'postgresql://u:outra@d.pooler.supabase.com:6543/postgres';
+process.env.COPIA_DA_GESTAO = process.env.gestao_pdv;
+const candidatos = getSupabaseDatabaseUrls();
+check('candidatos em ordem de preferencia',
+  JSON.stringify(candidatos) === JSON.stringify([
+    process.env.gestao_pdv,
+    process.env.SUPABASE_DATABASE_URL,
+    process.env.URL_DO_BANCO_DE_DADOS_SUPABASE,
+    process.env.OUTRA_VARIAVEL,
+  ]),
+  JSON.stringify(candidatos));
+delete process.env.OUTRA_VARIAVEL;
+delete process.env.COPIA_DA_GESTAO;
+delete process.env.URL_DO_BANCO_DE_DADOS_SUPABASE;
+
+// Candidato com placeholder não trava nem mascara: testa todos e, se
+// nenhum conectar, reporta o erro do candidato preferido (gestao_pdv).
+process.env.gestao_pdv = 'postgresql://postgres.abc:senha@127.0.0.1:1/postgres';
+process.env.SUPABASE_DATABASE_URL = 'postgresql://postgres.abc:[YOUR-DATABASE-PASSWORD]@aws-2-us-east-1.pooler.supabase.com:6543/postgres';
+const healthFallback = await callHealth();
+check('health testa todos e reporta preferido', healthFallback.json.categoriaErro === 'conexao_recusada', JSON.stringify(healthFallback.json));
+check('health fallback nao expoe segredo', !healthFallback.raw.includes('YOUR-DATABASE-PASSWORD') && !healthFallback.raw.includes('gestao_pdv'));
 
 console.log(`\n${passed} PASS, ${failed} FAIL`);
 process.exit(failed ? 1 : 0);
