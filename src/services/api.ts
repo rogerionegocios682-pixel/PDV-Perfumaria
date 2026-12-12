@@ -1,4 +1,4 @@
-// Cliente da API do PDV (banco compartilhado no Firebase/Firestore, coleção pdv_state).
+// Cliente da API do PDV (banco compartilhado no Supabase/Postgres, tabela pdv_state_v2).
 // A API roda no mesmo projeto da Vercel, em /api. Em desenvolvimento local
 // (vite), /api não existe — as chamadas falham com mensagem clara.
 import { User } from '../types';

@@ -1,9 +1,9 @@
-// Elegance Perfumaria & Calçados (PDV) — API de banco compartilhado (Firebase/Firestore).
+// Elegance Perfumaria & Calçados (PDV) — API de banco compartilhado (Supabase/Postgres).
 //
-// O estado inteiro é um único documento no Firestore, coleção `pdv_state`:
-// produção usa o documento `state`, preview usa `state_preview` e execução
-// local usa `state_dev`. Não usa o Firebase do TurismoOS nem o Realtime
-// Database antigo (jc-2-826f3-default-rtdb).
+// O estado inteiro é um único documento JSONB numa tabela de uma linha
+// (id = 1) no Supabase: produção usa `pdv_state_v2`, preview usa
+// `pdv_state_preview_v2` e execução local usa `pdv_state_dev_v2`. A tabela
+// é criada automaticamente pelo código na primeira leitura/gravação.
 //
 // Documento: { master: {...}|null, lojas: [ { id, nomeLoja, adminNome,
 // email, telefone, passwordHash, status, recoveryCode, recoveryExpiresAt,
@@ -11,10 +11,11 @@
 // `data` é o banco interno da loja (produtos, vendas, caixa, vendedores…),
 // isolado por loja: o servidor só devolve/grava o `data` da loja do token.
 //
-// A API acessa o Firestore com a conta de serviço do projeto Firebase do
-// PDV (variável FIREBASE_SERVICE_ACCOUNT na Vercel, JSON da chave — nunca
-// no código nem no chat). Sem essa variável, o fallback é um arquivo em
-// /tmp (efêmero no serverless; só serve para testes locais/preview).
+// A API acessa o Supabase pela connection string do pooler na variável
+// SUPABASE_DATABASE_URL da Vercel (Production e Preview — nunca no código
+// nem no chat). Sem essa variável, o fallback é um arquivo em /tmp
+// (efêmero no serverless; só serve para testes locais/preview) e o health
+// avisa que o banco compartilhado não está configurado.
 //
 // Senhas de loja e do master: hash scrypt com salt, só no servidor.
 // Vendedores/usuários internos da loja continuam com o hash simples do
@@ -36,117 +37,90 @@ const DATA_KEYS = [
 ];
 
 // ---------------------------------------------------------------------------
-// Persistência no Firestore (REST + conta de serviço)
+// Persistência no Supabase/Postgres (connection string do pooler)
 // ---------------------------------------------------------------------------
-let firestoreRevision = 0;
+let pgRevision = 0;
 let localRevision = 0;
 let persistChain = Promise.resolve();
 let lastPersistError = null;
 let memoryDb = null;
-let accessTokenCache = null; // { token, expiresAt }
+let pgPool = null;
+let tableReadyPromise = null;
+
+function getSupabaseDatabaseUrl() {
+  const raw = process.env.SUPABASE_DATABASE_URL?.trim();
+  if (!raw || !/^postgres(ql)?:\/\//.test(raw)) return null;
+  return raw;
+}
+
+function isSupabaseConfigured() {
+  return getSupabaseDatabaseUrl() !== null;
+}
+
+function resolveStateTable() {
+  const custom = process.env.PDV_STATE_TABLE?.trim();
+  if (custom && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(custom)) return custom;
+  if (process.env.VERCEL_ENV === 'production') return 'pdv_state_v2';
+  if (process.env.VERCEL_ENV === 'preview') return 'pdv_state_preview_v2';
+  return 'pdv_state_dev_v2';
+}
 
 function currentRevision() {
-  return isFirebaseConfigured() ? firestoreRevision : localRevision;
-}
-
-function getServiceAccount() {
-  const raw = process.env.FIREBASE_SERVICE_ACCOUNT?.trim()
-    || (process.env.FIREBASE_SERVICE_ACCOUNT_BASE64
-      ? Buffer.from(process.env.FIREBASE_SERVICE_ACCOUNT_BASE64, 'base64').toString('utf-8')
-      : '');
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    if (!parsed.client_email || !parsed.private_key) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-function getFirebaseProjectId() {
-  return process.env.FIREBASE_PROJECT_ID?.trim() || getServiceAccount()?.project_id || null;
-}
-
-function isFirebaseConfigured() {
-  return getServiceAccount() !== null && getFirebaseProjectId() !== null;
-}
-
-function resolveStateDocId() {
-  const custom = process.env.PDV_STATE_DOC?.trim();
-  if (custom && /^[a-zA-Z0-9_-]+$/.test(custom)) return custom;
-  if (process.env.VERCEL_ENV === 'production') return 'state';
-  if (process.env.VERCEL_ENV === 'preview') return 'state_preview';
-  return 'state_dev';
+  return isSupabaseConfigured() ? pgRevision : localRevision;
 }
 
 function getDatabaseBackendInfo() {
-  if (!isFirebaseConfigured()) return { backend: 'arquivo', revisao: currentRevision() };
+  if (!isSupabaseConfigured()) {
+    return {
+      backend: 'arquivo',
+      revisao: currentRevision(),
+      aviso: 'Banco compartilhado ainda não configurado: falta a variável SUPABASE_DATABASE_URL na Vercel (Production e Preview). Cadastros podem não persistir entre aparelhos.',
+    };
+  }
   return {
-    backend: 'firestore',
-    projeto: getFirebaseProjectId(),
-    documento: `pdv_state/${resolveStateDocId()}`,
+    backend: 'supabase',
+    tabela: resolveStateTable(),
     revisao: currentRevision(),
     ...(lastPersistError ? { erroPersistencia: lastPersistError } : {}),
   };
 }
 
-function base64url(input) {
-  return Buffer.from(input).toString('base64url');
-}
-
-async function getFirestoreAccessToken() {
-  if (accessTokenCache && Date.now() < accessTokenCache.expiresAt - 60_000) {
-    return accessTokenCache.token;
-  }
-  const sa = getServiceAccount();
-  const now = Math.floor(Date.now() / 1000);
-  const header = base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
-  const claims = base64url(JSON.stringify({
-    iss: sa.client_email,
-    scope: 'https://www.googleapis.com/auth/datastore',
-    aud: 'https://oauth2.googleapis.com/token',
-    iat: now,
-    exp: now + 3600,
-  }));
-  const unsigned = `${header}.${claims}`;
-  const signature = crypto.createSign('RSA-SHA256').update(unsigned).sign(sa.private_key, 'base64url');
-  const res = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion: `${unsigned}.${signature}`,
-    }),
+async function getPgPool() {
+  if (pgPool) return pgPool;
+  const { default: pg } = await import('pg');
+  const connectionString = getSupabaseDatabaseUrl();
+  const isLocal = /@(localhost|127\.0\.0\.1)([:/]|$)/.test(connectionString);
+  pgPool = new pg.Pool({
+    connectionString,
+    // O pooler do Supabase exige SSL; a verificação da cadeia é relaxada
+    // porque o certificado do pooler não valida com a CA padrão do Node.
+    ssl: isLocal ? false : { rejectUnauthorized: false },
+    max: 1,
+    idleTimeoutMillis: 10_000,
+    connectionTimeoutMillis: 10_000,
   });
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok || !payload.access_token) {
-    throw new Error(`Falha ao autenticar no Firebase (${res.status}). Confira a FIREBASE_SERVICE_ACCOUNT.`);
+  pgPool.on('error', (err) => console.error('[PDV] Erro no pool do Supabase:', err.message));
+  return pgPool;
+}
+
+async function ensureStateTable() {
+  if (!tableReadyPromise) {
+    tableReadyPromise = (async () => {
+      const pool = await getPgPool();
+      await pool.query(
+        `CREATE TABLE IF NOT EXISTS ${resolveStateTable()} (
+           id integer PRIMARY KEY,
+           data jsonb NOT NULL,
+           revision bigint NOT NULL DEFAULT 0,
+           updated_at timestamptz NOT NULL DEFAULT now()
+         )`
+      );
+    })().catch((err) => {
+      tableReadyPromise = null;
+      throw new Error(`Falha ao preparar a tabela no Supabase: ${err.message}. Confira a SUPABASE_DATABASE_URL (connection string do pooler).`);
+    });
   }
-  accessTokenCache = {
-    token: payload.access_token,
-    expiresAt: Date.now() + (Number(payload.expires_in) || 3600) * 1000,
-  };
-  return accessTokenCache.token;
-}
-
-function firestoreDocUrl(extraQuery = '') {
-  const project = getFirebaseProjectId();
-  const database = process.env.FIREBASE_FIRESTORE_DATABASE_ID?.trim() || '(default)';
-  return `https://firestore.googleapis.com/v1/projects/${project}/databases/${database}/documents/pdv_state/${resolveStateDocId()}${extraQuery}`;
-}
-
-async function firestoreFetch(url, options = {}) {
-  const token = await getFirestoreAccessToken();
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
-  });
-  return res;
+  return tableReadyPromise;
 }
 
 function getSeedDatabase() {
@@ -183,7 +157,7 @@ function writeFileFallback(snapshot) {
 }
 
 async function ensureDatabaseLoaded() {
-  if (!isFirebaseConfigured()) {
+  if (!isSupabaseConfigured()) {
     if (!memoryDb) {
       memoryDb = readFileFallback() || getSeedDatabase();
       if (localRevision === 0) {
@@ -194,38 +168,39 @@ async function ensureDatabaseLoaded() {
     return memoryDb;
   }
   await persistChain;
-  const res = await firestoreFetch(firestoreDocUrl());
-  if (res.status === 404) {
+  await ensureStateTable();
+  const pool = await getPgPool();
+  let rows;
+  try {
+    ({ rows } = await pool.query(
+      `SELECT data, revision FROM ${resolveStateTable()} WHERE id = 1`
+    ));
+  } catch (err) {
+    throw new Error(`Falha ao ler o Supabase: ${err.message}. Confira a SUPABASE_DATABASE_URL (connection string do pooler).`);
+  }
+  if (rows.length === 0) {
     memoryDb = getSeedDatabase();
-    firestoreRevision = 0;
+    pgRevision = 0;
     return memoryDb;
   }
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(`Falha ao ler o Firestore (${res.status}): ${payload?.error?.message || 'erro desconhecido'}`);
-  }
-  const dataString = payload?.fields?.data?.stringValue;
-  firestoreRevision = Number(payload?.fields?.revision?.integerValue || 0);
-  memoryDb = normalizeDatabaseShape(dataString ? JSON.parse(dataString) : getSeedDatabase());
+  pgRevision = Number(rows[0].revision) || 0;
+  memoryDb = normalizeDatabaseShape(rows[0].data);
   return memoryDb;
 }
 
 // Leitura leve (só revisão) para health/check — não baixa o documento inteiro.
 async function readRevisionOnly() {
-  if (!isFirebaseConfigured()) {
+  if (!isSupabaseConfigured()) {
     await ensureDatabaseLoaded();
     return currentRevision();
   }
   await persistChain;
-  const res = await firestoreFetch(firestoreDocUrl('?mask.fieldPaths=revision'));
-  if (res.status === 404) {
-    firestoreRevision = 0;
-    return currentRevision();
-  }
-  const payload = await res.json().catch(() => ({}));
-  if (res.ok) {
-    firestoreRevision = Number(payload?.fields?.revision?.integerValue || firestoreRevision);
-  }
+  await ensureStateTable();
+  const pool = await getPgPool();
+  const { rows } = await pool.query(
+    `SELECT revision FROM ${resolveStateTable()} WHERE id = 1`
+  );
+  pgRevision = rows.length ? Number(rows[0].revision) || 0 : 0;
   return currentRevision();
 }
 
@@ -233,30 +208,24 @@ function queuePersist(snapshot) {
   const serialized = JSON.stringify(snapshot);
   persistChain = persistChain
     .then(async () => {
-      if (!isFirebaseConfigured()) {
+      if (!isSupabaseConfigured()) {
         writeFileFallback(snapshot);
         lastPersistError = null;
         return;
       }
-      const nextRevision = firestoreRevision + 1;
-      const url = firestoreDocUrl(
-        '?updateMask.fieldPaths=data&updateMask.fieldPaths=revision&updateMask.fieldPaths=updatedAt'
+      await ensureStateTable();
+      const pool = await getPgPool();
+      const { rows } = await pool.query(
+        `INSERT INTO ${resolveStateTable()} (id, data, revision, updated_at)
+         VALUES (1, $1::jsonb, 1, now())
+         ON CONFLICT (id) DO UPDATE
+           SET data = EXCLUDED.data,
+               revision = ${resolveStateTable()}.revision + 1,
+               updated_at = now()
+         RETURNING revision`,
+        [serialized]
       );
-      const res = await firestoreFetch(url, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          fields: {
-            data: { stringValue: serialized },
-            revision: { integerValue: String(nextRevision) },
-            updatedAt: { timestampValue: new Date().toISOString() },
-          },
-        }),
-      });
-      if (!res.ok) {
-        const payload = await res.json().catch(() => ({}));
-        throw new Error(`Falha ao gravar no Firestore (${res.status}): ${payload?.error?.message || 'erro desconhecido'}`);
-      }
-      firestoreRevision = nextRevision;
+      pgRevision = Number(rows[0]?.revision) || pgRevision + 1;
       lastPersistError = null;
     })
     .catch((err) => {
@@ -329,8 +298,8 @@ function getAuthSecrets() {
   };
   const envSecret = process.env.AUTH_SECRET?.trim();
   if (envSecret && envSecret.length >= 32) adicionar(envSecret);
-  const sa = getServiceAccount();
-  if (sa?.private_key) adicionar(deriveAuthSecret(sa.private_key, 'firebase'));
+  const supabaseUrl = getSupabaseDatabaseUrl();
+  if (supabaseUrl) adicionar(deriveAuthSecret(supabaseUrl, 'supabase'));
   if (envSecret) adicionar(envSecret);
   return candidatos;
 }
@@ -562,11 +531,11 @@ async function requireMasterAuth(req) {
 async function handleHealth(req, res) {
   await readRevisionOnly();
   let masterDefinido = false;
-  if (!isFirebaseConfigured()) {
+  if (!isSupabaseConfigured()) {
     const db = await ensureDatabaseLoaded();
     masterDefinido = !!db.master;
   }
-  sendJson(res, 200, { status: 'ok', ...getDatabaseBackendInfo(), ...(isFirebaseConfigured() ? {} : { masterDefinido }) });
+  sendJson(res, 200, { status: 'ok', ...getDatabaseBackendInfo(), ...(isSupabaseConfigured() ? {} : { masterDefinido }) });
 }
 
 async function handleMasterStatus(req, res) {
@@ -773,7 +742,7 @@ async function handleGetState(req, res) {
 async function handleCheckState(req, res) {
   const payload = verifyToken(bearerToken(req));
   if (!payload?.lojaId) return sendJson(res, 401, { error: 'Token inválido ou expirado.' });
-  // Sem baixar o documento inteiro quando o Firestore está configurado, a
+  // Sem baixar o documento inteiro quando o Supabase está configurado, a
   // revisão global serve de sinal de mudança; a conferência fina é no GET.
   const revisao = await readRevisionOnly();
   sendJson(res, 200, { ok: true, revisao });

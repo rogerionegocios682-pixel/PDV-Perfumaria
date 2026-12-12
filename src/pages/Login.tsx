@@ -33,7 +33,7 @@ export const Login: React.FC = () => {
 
   useEffect(() => {
     api.health()
-      .then((h) => setBackendArquivo(h.backend !== 'firestore'))
+      .then((h) => setBackendArquivo(h.backend !== 'supabase'))
       .catch(() => setBackendArquivo(false));
   }, []);
 
