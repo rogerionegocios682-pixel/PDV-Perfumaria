@@ -1,5 +1,9 @@
 import { api, ApiError } from './api';
 import {
+  PERMISSION_LABELS, PermissionSubject, effectivePermission, legacySellerToOverrides,
+  sanitizeOverrides, validateDiscount,
+} from './permissions';
+import {
   Product,
   Supplier,
   StockMovement,
@@ -933,6 +937,15 @@ class DatabaseService {
         window.location.reload();
         return false;
       }
+      if (e instanceof ApiError && e.status === 403 && e.data !== undefined) {
+        // Servidor recusou por permissão: volta à versão do servidor.
+        this.applyRemoteData(e.data);
+        const current = this.getRemoteSession();
+        if (current) this.setRemoteSession({ ...current, dataRevision: e.dataRevision ?? current.dataRevision });
+        window.alert(e.message || 'Operação não permitida para o seu usuário.');
+        window.location.reload();
+        return false;
+      }
       if (e instanceof ApiError && e.status === 401) {
         // Loja desativada ou sessão encerrada: volta para o login.
         this.setRemoteSession(null);
@@ -959,12 +972,15 @@ class DatabaseService {
   public saveUser(user: User): void {
     const users = this.getUsers();
     const index = users.findIndex((u) => u.id === user.id);
+    const before = index >= 0 ? users[index] : undefined;
+    const toSave: User = { ...user, customPermissions: sanitizeOverrides(user.role, user.customPermissions) };
     if (index >= 0) {
-      users[index] = user;
+      users[index] = toSave;
     } else {
-      users.push(user);
+      users.push(toSave);
     }
     this.set(STORAGE_KEYS.USERS, users);
+    this.auditPermissionChanges(toSave.name, toSave.id, before || {}, toSave);
   }
 
   public getCurrentUser(): User {
@@ -973,6 +989,51 @@ class DatabaseService {
 
   public setCurrentUser(user: User): void {
     this.set(STORAGE_KEYS.CURRENT_USER, user);
+  }
+
+  /** Sujeito de permissões do usuário logado (cadastro atual). */
+  public currentPermissionSubject(): PermissionSubject {
+    const current = this.getCurrentUser();
+    if (current.role === 'SELLER' || current.sellerId) {
+      const seller = current.sellerId ? this.getSellerById(current.sellerId) : undefined;
+      if (!seller) return { role: 'SELLER', active: false };
+      return {
+        role: 'SELLER', active: seller.active,
+        customPermissions: seller.customPermissions ?? legacySellerToOverrides(seller.permissions as unknown as Record<string, boolean>),
+        discountLimitPercent: seller.discountLimitPercent,
+      };
+    }
+    const fresh = this.getUsers().find((u) => u.id === current.id) || current;
+    return { role: fresh.role, active: fresh.active, customPermissions: fresh.customPermissions, discountLimitPercent: fresh.discountLimitPercent };
+  }
+
+  public hasCurrentPermission(key: string): boolean {
+    return effectivePermission(this.currentPermissionSubject(), key);
+  }
+
+  /** Auditoria detalhada de alteração de permissões (antes -> depois). */
+  public auditPermissionChanges(
+    targetName: string,
+    targetId: string,
+    before: { customPermissions?: Record<string, boolean>; discountLimitPercent?: number | null },
+    after: { customPermissions?: Record<string, boolean>; discountLimitPercent?: number | null },
+  ): void {
+    const actor = this.getCurrentUser();
+    const fmt = (v: boolean | undefined) => (v === undefined ? 'padrão do perfil' : v ? 'liberado individualmente' : 'bloqueado individualmente');
+    const keys = new Set([...Object.keys(before.customPermissions || {}), ...Object.keys(after.customPermissions || {})]);
+    for (const key of keys) {
+      const b = before.customPermissions?.[key];
+      const a = after.customPermissions?.[key];
+      if (b !== a) {
+        this.addAuditLog('ALTERACAO_PERMISSAO', 'Permissões', targetId,
+          `${actor.name} alterou a permissão "${PERMISSION_LABELS[key] || key}" de ${targetName}: ${fmt(b)} -> ${fmt(a)}.`);
+      }
+    }
+    if ((before.discountLimitPercent ?? null) !== (after.discountLimitPercent ?? null)) {
+      const fmtLimit = (v: number | null | undefined) => (v === null || v === undefined ? 'sem limite individual' : `${v}%`);
+      this.addAuditLog('ALTERACAO_PERMISSAO', 'Permissões', targetId,
+        `${actor.name} alterou o limite de desconto de ${targetName}: ${fmtLimit(before.discountLimitPercent)} -> ${fmtLimit(after.discountLimitPercent)}.`);
+    }
   }
 
   // --- SELLERS & COMMISSIONS ---
@@ -1031,6 +1092,8 @@ class DatabaseService {
       commissionPercentage: Number(sellerData.commissionPercentage ?? existing?.commissionPercentage ?? 5),
       active: sellerData.active !== undefined ? sellerData.active : (existing ? existing.active : true),
       permissions: sellerData.permissions || existing?.permissions || { ...DEFAULT_SELLER_PERMISSIONS },
+      customPermissions: sanitizeOverrides('SELLER', sellerData.customPermissions ?? existing?.customPermissions ?? legacySellerToOverrides((sellerData.permissions || existing?.permissions) as unknown as Record<string, boolean> | undefined)),
+      discountLimitPercent: sellerData.discountLimitPercent !== undefined ? sellerData.discountLimitPercent : existing?.discountLimitPercent,
       avatar: sellerData.avatar || existing?.avatar,
       notes: sellerData.notes?.trim() || existing?.notes || '',
       createdAt: existing ? existing.createdAt : new Date().toISOString(),
@@ -1057,6 +1120,7 @@ class DatabaseService {
     }
 
     this.set(STORAGE_KEYS.SELLERS, sellers);
+    this.auditPermissionChanges(toSave.name, toSave.id, existing || {}, toSave);
     return { success: true, seller: toSave };
   }
 
@@ -1226,6 +1290,10 @@ class DatabaseService {
   }
 
   public saveSettings(settings: StoreSettings): void {
+    if (!this.hasCurrentPermission('admin.companySettings')) {
+      window.alert('Você não tem permissão para alterar as configurações da empresa.');
+      return;
+    }
     this.set(STORAGE_KEYS.SETTINGS, settings);
     this.addAuditLog('ALTERACAO_CONFIGURACOES', 'Configurações', undefined, 'Atualização das configurações gerais da loja.');
   }
@@ -1243,6 +1311,10 @@ class DatabaseService {
     const products = this.getProducts();
     const index = products.findIndex((p) => p.id === product.id);
     const isNew = index < 0;
+    if (!this.hasCurrentPermission(isNew ? 'stock.create' : 'stock.edit')) {
+      window.alert(isNew ? 'Você não tem permissão para cadastrar produtos.' : 'Você não tem permissão para editar produtos.');
+      return;
+    }
 
     if (isNew) {
       products.push(product);
@@ -1262,13 +1334,17 @@ class DatabaseService {
   }
 
   public deleteProduct(id: string): void {
+    if (!this.hasCurrentPermission('stock.delete')) {
+      window.alert('Você não tem permissão para excluir produtos.');
+      return;
+    }
     const products = this.getProducts();
     const prod = products.find((p) => p.id === id);
     if (!prod) return;
 
     // Soft inactivate to preserve history
     prod.active = false;
-    this.saveProduct(prod);
+    this.set(STORAGE_KEYS.PRODUCTS, products);
     this.addAuditLog('INATIVACAO_PRODUTO', 'Produtos', id, `Produto "${prod.name}" marcado como inativo.`);
   }
 
@@ -1303,6 +1379,12 @@ class DatabaseService {
     reason: string;
     referenceId?: string;
   }): { success: boolean; error?: string } {
+    const needed = params.movementType === 'AJUSTE_INVENTARIO' ? 'stock.adjust'
+      : params.movementType.startsWith('ENTRADA') ? 'stock.entry'
+      : params.movementType.startsWith('SAIDA') ? 'stock.exit' : 'stock.adjust';
+    if (!this.hasCurrentPermission(needed)) {
+      return { success: false, error: 'Você não tem permissão para esta movimentação de estoque.' };
+    }
     const products = this.getProducts();
     const index = products.findIndex((p) => p.id === params.productId);
     if (index < 0) return { success: false, error: 'Produto não encontrado.' };
@@ -1371,6 +1453,9 @@ class DatabaseService {
     purchaseId?: string;
     error?: string;
   } {
+    if (!this.hasCurrentPermission('stock.entry')) {
+      return { success: false, error: 'Você não tem permissão para registrar entradas.' };
+    }
     if (!purchase.items.length) {
       return { success: false, error: 'A entrada deve conter ao menos um produto.' };
     }
@@ -1447,6 +1532,9 @@ class DatabaseService {
   }
 
   public openCashRegister(initialFund: number, notes?: string): { success: boolean; error?: string; register?: CashRegister } {
+    if (!this.hasCurrentPermission('cash.open')) {
+      return { success: false, error: 'Você não tem permissão para abrir o caixa.' };
+    }
     const active = this.getActiveCashRegister();
     if (active) {
       return { success: false, error: 'Já existe um caixa aberto no momento. Feche o caixa atual antes de abrir um novo.' };
@@ -1504,6 +1592,12 @@ class DatabaseService {
     reason: string;
     referenceId?: string;
   }): { success: boolean; error?: string } {
+    if (params.type === 'SANGRIA' && params.reason !== 'Fundo inicial de troco para abertura' && !this.hasCurrentPermission('cash.sangria')) {
+      return { success: false, error: 'Você não tem permissão para fazer sangria.' };
+    }
+    if (params.type === 'SUPRIMENTO' && params.reason !== 'Fundo inicial de troco para abertura' && !this.hasCurrentPermission('cash.suprimento')) {
+      return { success: false, error: 'Você não tem permissão para fazer suprimento.' };
+    }
     const active = this.getCashRegisters().find((c) => c.id === params.cashRegisterId);
     if (!active || active.status !== 'OPEN') {
       return { success: false, error: 'O caixa informado não está aberto.' };
@@ -1552,6 +1646,9 @@ class DatabaseService {
     const reg = registers[index];
     const currentUser = this.getCurrentUser();
 
+    if (!this.hasCurrentPermission('cash.close')) {
+      return { success: false, error: 'Você não tem permissão para fechar o caixa.' };
+    }
     // Check permissions
     if (currentUser.role === 'CASHIER' && reg.openedByUserId !== currentUser.id) {
       // Cashier can only close their own register
@@ -1678,6 +1775,15 @@ class DatabaseService {
     amountReceived?: number;
     change?: number;
   }): { success: boolean; sale?: Sale; error?: string } {
+    if (!this.hasCurrentPermission('pdv.sell')) {
+      return { success: false, error: 'Você não tem permissão para realizar vendas.' };
+    }
+    const discountCheck = validateDiscount(
+      this.currentPermissionSubject(), params.subtotal, params.discountTotal, this.getSettings().maxDiscountPercent,
+    );
+    if (!discountCheck.ok) {
+      return { success: false, error: discountCheck.error || 'Desconto acima do limite autorizado.' };
+    }
     const activeRegister = this.getActiveCashRegister();
     if (!activeRegister) {
       return {
@@ -1844,8 +1950,8 @@ class DatabaseService {
 
   public cancelSale(saleId: string, reason: string): { success: boolean; error?: string } {
     const currentUser = this.getCurrentUser();
-    if (currentUser.role === 'CASHIER') {
-      return { success: false, error: 'Apenas Administradores e Gerentes podem cancelar vendas.' };
+    if (!this.hasCurrentPermission('pdv.cancelSale')) {
+      return { success: false, error: 'Você não tem permissão para cancelar vendas.' };
     }
 
     const sales = this.getSales();

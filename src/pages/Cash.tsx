@@ -23,7 +23,7 @@ import { downloadClosingPdf } from '../services/pdf';
 
 export const Cash: React.FC = () => {
   const { isCashOpen, activeRegister, drawerStats, openCash, closeCash, addMovement } = useCash();
-  const { currentUser } = useAuth();
+  const { currentUser, hasPermission } = useAuth();
   const registers = db.getCashRegisters();
   const closings = db.getCashClosings();
 
@@ -136,9 +136,10 @@ export const Cash: React.FC = () => {
         <div className="flex items-center space-x-2">
           {isCashOpen ? (
             <>
+              {(hasPermission('cash.sangria') || hasPermission('cash.suprimento')) && (
               <button
                 onClick={() => {
-                  setMovType('SANGRIA');
+                  setMovType(hasPermission('cash.sangria') ? 'SANGRIA' : 'SUPRIMENTO');
                   setIsMovementModalOpen(true);
                   setErrorMessage('');
                 }}
@@ -147,7 +148,8 @@ export const Cash: React.FC = () => {
                 <ArrowDownRight className="w-4 h-4 text-stone-600" />
                 <span>Sangria / Suprimento</span>
               </button>
-
+              )}
+              {hasPermission('cash.close') && (
               <button
                 onClick={() => {
                   setCountedCash(drawerStats.expectedCash);
@@ -159,8 +161,9 @@ export const Cash: React.FC = () => {
                 <Lock className="w-4 h-4" />
                 <span>Encerrar Caixa</span>
               </button>
+              )}
             </>
-          ) : (
+          ) : hasPermission('cash.open') ? (
             <button
               onClick={() => {
                 setIsOpenModalOpen(true);
@@ -171,7 +174,7 @@ export const Cash: React.FC = () => {
               <Unlock className="w-4 h-4" />
               <span>Abrir Novo Caixa</span>
             </button>
-          )}
+          ) : null}
         </div>
       </div>
 

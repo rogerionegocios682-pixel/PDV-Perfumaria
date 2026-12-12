@@ -32,12 +32,12 @@ interface POSProps {
 
 export const POS: React.FC<POSProps> = ({ onNavigate }) => {
   const { isCashOpen, activeRegister } = useCash();
-  const { currentUser, hasPermission } = useAuth();
+  const { currentUser, hasPermission, discountLimitPercent, validateSaleDiscount } = useAuth();
   const [products, setProducts] = useState<Product[]>(() => db.getProducts());
   const [sellers, setSellers] = useState<Seller[]>(() => db.getSellers().filter((s) => s.active));
 
   // Permissions
-  const canApplyDiscount = hasPermission('pos_apply_discount');
+  const canApplyDiscount = hasPermission('pdv.discount') && discountLimitPercent !== 0;
   const canChangeSeller =
     currentUser.role === 'ADMIN' ||
     currentUser.role === 'MANAGER' ||
@@ -236,6 +236,11 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
   // Open Checkout
   const handleOpenCheckout = () => {
     if (!cart.length) return;
+    const discountCheck = validateSaleDiscount(subtotal, globalDiscount);
+    if (!discountCheck.ok) {
+      setErrorMessage(discountCheck.error || 'Desconto acima do limite autorizado.');
+      return;
+    }
     // Pre-populate with exact total in single PIX or Dinheiro
     setPaymentSplits([{ method: 'PIX', amount: Math.round(total * 100) / 100 }]);
     setTenderCashGiven(Math.round(total * 100) / 100);
@@ -271,6 +276,11 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
 
   // Confirm Sale
   const handleConfirmSale = () => {
+    const discountCheck = validateSaleDiscount(subtotal, globalDiscount);
+    if (!discountCheck.ok) {
+      setErrorMessage(discountCheck.error || 'Desconto acima do limite autorizado.');
+      return;
+    }
     if (Math.abs(remainingOrChange) > 0.05) {
       setErrorMessage(`O valor dos pagamentos deve somar exatamente R$ ${total.toFixed(2)}.`);
       return;
@@ -632,6 +642,9 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                 <span>Desconto Total (R$):</span>
                 {!canApplyDiscount && (
                   <span className="text-[10px] text-rose-500 font-semibold">(Bloqueado)</span>
+                )}
+                {canApplyDiscount && discountLimitPercent !== null && (
+                  <span className="text-[10px] text-stone-400 font-semibold">(limite {discountLimitPercent}%)</span>
                 )}
               </span>
               <input

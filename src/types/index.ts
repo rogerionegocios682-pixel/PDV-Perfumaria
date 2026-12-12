@@ -10,6 +10,10 @@ export interface User {
   active: boolean;
   createdAt: string;
   sellerId?: string;
+  /** Permissões personalizadas: true libera, false bloqueia (prevalece). */
+  customPermissions?: Record<string, boolean>;
+  /** Limite individual de desconto (%). null/ausente = sem limite individual. */
+  discountLimitPercent?: number | null;
 }
 
 export interface SellerPermissions {
@@ -129,6 +133,8 @@ export interface Seller {
   commissionPercentage: number; // e.g. 5 para 5%
   active: boolean;
   permissions: SellerPermissions;
+  customPermissions?: Record<string, boolean>;
+  discountLimitPercent?: number | null;
   avatar?: string;
   notes?: string;
   createdAt: string;

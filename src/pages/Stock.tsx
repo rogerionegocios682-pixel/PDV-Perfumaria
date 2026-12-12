@@ -349,21 +349,21 @@ export const Stock: React.FC = () => {
                       <td className="py-3 px-4 text-center">
                         <div className="flex items-center justify-center space-x-1">
                           <button
-                            onClick={() => handleOpenAdjust(p, 'ENTRADA_MANUAL')}
+                            onClick={() => handleOpenAdjust(p, 'ENTRADA_MANUAL')} disabled={!db.hasCurrentPermission('stock.entry')}
                             title="Entrada manual de estoque"
                             className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 transition-colors"
                           >
                             <ArrowUpRight className="w-4 h-4" />
                           </button>
                           <button
-                            onClick={() => handleOpenAdjust(p, 'SAIDA_MANUAL')}
+                            onClick={() => handleOpenAdjust(p, 'SAIDA_MANUAL')} disabled={!db.hasCurrentPermission('stock.exit')}
                             title="Saída manual (quebra, avaria, teste)"
                             className="p-1.5 rounded-lg text-rose-700 hover:bg-rose-50 transition-colors"
                           >
                             <ArrowDownRight className="w-4 h-4" />
                           </button>
                           <button
-                            onClick={() => handleOpenAdjust(p, 'AJUSTE_INVENTARIO')}
+                            onClick={() => handleOpenAdjust(p, 'AJUSTE_INVENTARIO')} disabled={!db.hasCurrentPermission('stock.adjust')}
                             title="Balanço / Inventário exato"
                             className="p-1.5 rounded-lg text-stone-700 hover:bg-stone-100 transition-colors"
                           >

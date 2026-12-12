@@ -1,5 +1,9 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { User, UserRole, Seller, SellerPermissions, DEFAULT_SELLER_PERMISSIONS } from '../types';
+import { User, UserRole, Seller } from '../types';
+import {
+  LEGACY_TO_NEW, PermissionSubject, effectiveDiscountLimit, effectivePermission,
+  legacySellerToOverrides, validateDiscount,
+} from '../services/permissions';
 import { db } from '../services/db';
 import { api, ApiError, LojaInfo } from '../services/api';
 
@@ -28,7 +32,9 @@ interface AuthContextType {
   isMasterLoggedIn: boolean;
   masterToken: string | null;
   canAccess: (module: string) => boolean;
-  hasPermission: (permissionKey: keyof SellerPermissions) => boolean;
+  hasPermission: (permissionKey: string) => boolean;
+  discountLimitPercent: number | null;
+  validateSaleDiscount: (subtotal: number, discountTotal: number) => { ok: boolean; error?: string; limit: number | null };
   refreshUsers: () => void;
   refreshSellers: () => void;
   logout: () => Promise<void>;
@@ -175,65 +181,70 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     refreshSellers();
   };
 
-  const hasPermission = (permissionKey: keyof SellerPermissions): boolean => {
-    if (!currentUser) return false;
-    if (currentUser.role === 'ADMIN') return true;
-    if (currentUser.role === 'MANAGER') return true;
-
-    if (currentUser.role === 'SELLER') {
+  // Sujeito de permissões do usuário logado, sempre lido do cadastro atual
+  // (alteração do administrador vale na próxima sincronização/login).
+  const permissionSubject = (): PermissionSubject | null => {
+    if (!currentUser) return null;
+    if (currentUser.role === 'SELLER' || currentUser.sellerId) {
       const seller = currentSeller || (currentUser.sellerId ? db.getSellerById(currentUser.sellerId) : null);
-      if (!seller || !seller.active) return false;
-      return !!seller.permissions?.[permissionKey];
+      if (!seller) return { role: 'SELLER', active: false };
+      return {
+        role: 'SELLER',
+        active: seller.active,
+        customPermissions: seller.customPermissions ?? legacySellerToOverrides(seller.permissions as unknown as Record<string, boolean>),
+        discountLimitPercent: seller.discountLimitPercent,
+      };
     }
+    const fresh = db.getUsers().find((u) => u.id === currentUser.id) || currentUser;
+    return {
+      role: fresh.role,
+      active: fresh.active,
+      customPermissions: fresh.customPermissions,
+      discountLimitPercent: fresh.discountLimitPercent,
+    };
+  };
 
-    if (currentUser.role === 'CASHIER') {
-      if (permissionKey === 'pos_access' || permissionKey === 'pos_make_sales') return true;
-      if (permissionKey === 'pos_apply_discount') return true;
-      if (permissionKey === 'cash_view' || permissionKey === 'cash_open' || permissionKey === 'cash_close') return true;
-      return false;
-    }
+  const hasPermission = (permissionKey: string): boolean => {
+    const subject = permissionSubject();
+    if (!subject) return false;
+    const key = LEGACY_TO_NEW[permissionKey] || permissionKey;
+    return effectivePermission(subject, key);
+  };
 
-    return false;
+  const discountLimitPercent = (() => {
+    const subject = permissionSubject();
+    if (!subject) return 0;
+    return effectiveDiscountLimit(subject, db.getSettings().maxDiscountPercent);
+  })();
+
+  const validateSaleDiscount = (subtotal: number, discountTotal: number) => {
+    const subject = permissionSubject();
+    if (!subject) return { ok: false, error: 'Usuário não identificado.', limit: 0 };
+    const res = validateDiscount(subject, subtotal, discountTotal, db.getSettings().maxDiscountPercent);
+    return { ok: res.ok, error: res.error, limit: res.limit };
   };
 
   const canAccess = (module: string): boolean => {
     if (!currentUser) return false;
-    const role: UserRole = currentUser.role;
     const mod = module.toLowerCase();
-
-    if (role === 'ADMIN') return true;
-
-    if (role === 'MANAGER') {
-      const allowed = ['dashboard', 'pos', 'products', 'stock', 'purchases', 'suppliers', 'cash', 'reports', 'audit', 'sellers'];
-      return allowed.includes(mod);
-    }
-
-    if (role === 'CASHIER') {
-      const allowed = ['pos', 'cash'];
-      return allowed.includes(mod);
-    }
-
-    if (role === 'SELLER') {
-      const seller = currentSeller || (currentUser.sellerId ? db.getSellerById(currentUser.sellerId) : null);
-      const perms = seller?.permissions || DEFAULT_SELLER_PERMISSIONS;
-
-      if (mod === 'pos') return !!perms.pos_access;
-      if (mod === 'products') return !!perms.products_view;
-      if (mod === 'stock') return !!perms.stock_view;
-      if (mod === 'purchases') return !!perms.stock_record_entry;
-      if (mod === 'suppliers') return !!perms.cadastros_suppliers;
-      if (mod === 'cash') return !!perms.cash_view;
-      if (mod === 'reports') return !!(perms.reports_view || perms.reports_own_sales || perms.reports_commission);
-      if (mod === 'sellers') return !!perms.cadastros_sellers;
-      if (mod === 'users') return !!perms.users_view;
-      if (mod === 'audit') return false;
-      if (mod === 'settings') return false;
-      if (mod === 'dashboard') return false;
-
-      return false;
-    }
-
-    return false;
+    const modulePermission: Record<string, string[]> = {
+      dashboard: ['reports.general', 'reports.financial'],
+      pos: ['pdv.access'],
+      products: ['stock.view', 'stock.create', 'stock.edit'],
+      stock: ['stock.view', 'stock.inventory', 'stock.entry', 'stock.adjust'],
+      purchases: ['stock.entry'],
+      suppliers: ['stock.edit', 'stock.view'],
+      cash: ['cash.movements', 'cash.open', 'cash.close', 'cash.viewClosing'],
+      reports: ['reports.own', 'reports.others', 'reports.general', 'reports.financial', 'reports.stock'],
+      sellers: ['admin.usersEdit', 'reports.others'],
+      users: ['admin.usersCreate', 'admin.usersEdit', 'admin.managePermissions'],
+      audit: ['admin.auditLogs'],
+      settings: ['admin.companySettings', 'admin.fiscalSettings'],
+    };
+    if (mod === 'dashboard' && currentUser.role !== 'SELLER' && currentUser.role !== 'CASHIER') return true;
+    const keys = modulePermission[mod];
+    if (!keys) return currentUser.role === 'ADMIN';
+    return keys.some((k) => hasPermission(k));
   };
 
   return (
@@ -255,6 +266,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         masterToken,
         canAccess,
         hasPermission,
+        discountLimitPercent,
+        validateSaleDiscount,
         refreshUsers,
         refreshSellers,
         logout,

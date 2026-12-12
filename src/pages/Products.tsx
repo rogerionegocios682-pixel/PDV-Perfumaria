@@ -241,7 +241,7 @@ export const Products: React.FC = () => {
         </div>
 
         <button
-          onClick={handleOpenCreate}
+          onClick={handleOpenCreate} disabled={!db.hasCurrentPermission('stock.create')}
           className="flex items-center space-x-2 px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs sm:text-sm rounded-xl shadow-xs transition-colors self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" />
@@ -430,7 +430,7 @@ export const Products: React.FC = () => {
                       <td className="py-3 px-4 text-right">
                         <div className="flex items-center justify-end space-x-1">
                           <button
-                            onClick={() => handleOpenEdit(p)}
+                            onClick={() => handleOpenEdit(p)} disabled={!db.hasCurrentPermission('stock.edit')}
                             title="Editar produto"
                             className="p-1.5 text-stone-400 hover:text-stone-700 hover:bg-stone-100 rounded-lg transition-colors"
                           >

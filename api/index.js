@@ -956,6 +956,298 @@ async function handleResetPassword(req, res, body) {
 }
 
 // ---------------------------------------------------------------------------
+// Permissões personalizadas (espelho de src/services/permissions.ts)
+// Perfis: ADMIN=Administrador, MANAGER=Supervisor, SELLER/CASHIER=Vendedor.
+// Bloqueio explícito prevalece; críticas nunca para não-ADMIN; só ADMIN
+// altera permissões/perfis. A validação é por diferença de estado no
+// POST /state: o servidor compara o `data` atual com o enviado e recusa
+// (403) qualquer mudança que o usuário do token não pode fazer — inclusive
+// desconto acima do limite, mesmo vindo de requisição direta.
+// ---------------------------------------------------------------------------
+const PERMISSION_KEYS = [
+  'pdv.access','pdv.sell','pdv.cancelSale','pdv.discount','pdv.changePrice','pdv.promotions','pdv.history','pdv.printReceipt','pdv.printSalesReport',
+  'cash.open','cash.close','cash.sangria','cash.suprimento','cash.movements','cash.viewClosing','cash.reprintClosing',
+  'stock.view','stock.create','stock.edit','stock.delete','stock.entry','stock.exit','stock.adjust','stock.inventory','stock.lowAlerts',
+  'promo.view','promo.create','promo.edit','promo.delete','promo.toggle','promo.period','promo.discounts',
+  'reports.own','reports.others','reports.general','reports.financial','reports.stock','reports.export','reports.print',
+  'admin.usersCreate','admin.usersEdit','admin.usersBlock','admin.changeRole','admin.managePermissions','admin.companySettings','admin.fiscalSettings','admin.auditLogs',
+];
+const CRITICAL_PERMISSIONS = new Set([
+  'admin.usersCreate','admin.usersEdit','admin.usersBlock','admin.changeRole',
+  'admin.managePermissions','admin.companySettings','admin.fiscalSettings',
+]);
+const LEGACY_TO_NEW = {
+  pos_access:'pdv.access', pos_make_sales:'pdv.sell', pos_apply_discount:'pdv.discount',
+  pos_change_price:'pdv.changePrice', pos_cancel_sale:'pdv.cancelSale',
+  pos_view_other_sales:'reports.others', pos_change_seller:'pdv.history',
+  products_view:'stock.view', products_search:'stock.view', products_create:'stock.create',
+  products_edit:'stock.edit', products_delete:'stock.delete', stock_view:'stock.view',
+  stock_check_quantity:'stock.inventory', stock_record_entry:'stock.entry', stock_adjust:'stock.adjust',
+  cash_view:'cash.movements', cash_open:'cash.open', cash_sangria:'cash.sangria',
+  cash_suprimento:'cash.suprimento', cash_close:'cash.close', cash_view_other_closings:'cash.viewClosing',
+  reports_view:'reports.general', reports_own_sales:'reports.own', reports_all_sales:'reports.general',
+  reports_stock:'reports.stock', reports_financial:'reports.financial', reports_commission:'reports.own',
+  cadastros_access:'stock.view', cadastros_customers:'pdv.history', cadastros_products:'stock.create',
+  cadastros_suppliers:'stock.edit', cadastros_sellers:'admin.usersEdit',
+  users_view:'admin.usersEdit', users_create:'admin.usersCreate', users_edit:'admin.usersEdit',
+  users_permissions:'admin.managePermissions',
+};
+
+function roleDefaultPermissions(role) {
+  if (role === 'ADMIN') return new Set(PERMISSION_KEYS);
+  if (role === 'MANAGER') {
+    return new Set(PERMISSION_KEYS.filter((k) => !CRITICAL_PERMISSIONS.has(k) && k !== 'stock.delete' && k !== 'promo.delete'));
+  }
+  const seller = ['pdv.access','pdv.sell','pdv.discount','pdv.history','pdv.printReceipt','reports.own'];
+  if (role === 'CASHIER') {
+    return new Set([...seller, 'cash.open','cash.close','cash.movements','cash.viewClosing','cash.reprintClosing','pdv.printSalesReport']);
+  }
+  return new Set(seller);
+}
+
+function sanitizeOverrides(role, overrides) {
+  const out = {};
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) return out;
+  const defaults = roleDefaultPermissions(role);
+  for (const [key, value] of Object.entries(overrides)) {
+    if (!PERMISSION_KEYS.includes(key) || typeof value !== 'boolean') continue;
+    if (role !== 'ADMIN' && CRITICAL_PERMISSIONS.has(key)) continue;
+    if (value === defaults.has(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+function legacySellerToOverrides(legacy) {
+  if (!legacy || typeof legacy !== 'object') return {};
+  const mapped = {};
+  for (const [oldKey, newKey] of Object.entries(LEGACY_TO_NEW)) {
+    if (typeof legacy[oldKey] === 'boolean' && mapped[newKey] === undefined) mapped[newKey] = legacy[oldKey];
+  }
+  return sanitizeOverrides('SELLER', mapped);
+}
+
+function subjectOf(record, role) {
+  return {
+    role,
+    active: record?.active !== false,
+    customPermissions: record?.customPermissions ?? (role === 'SELLER' ? legacySellerToOverrides(record?.permissions) : undefined),
+    discountLimitPercent: record?.discountLimitPercent,
+  };
+}
+
+function effectivePermission(subject, key) {
+  if (!subject || subject.active === false) return false;
+  if (subject.role !== 'ADMIN' && CRITICAL_PERMISSIONS.has(key)) return false;
+  const override = subject.customPermissions?.[key];
+  if (override === false) return false;
+  if (override === true) return true;
+  return roleDefaultPermissions(subject.role).has(key);
+}
+
+function effectiveDiscountLimit(subject, globalMax) {
+  if (!effectivePermission(subject, 'pdv.discount')) return 0;
+  let limit = subject.discountLimitPercent !== undefined && subject.discountLimitPercent !== null
+    ? Number(subject.discountLimitPercent)
+    : null; // sem limite gravado: preserva comportamento anterior
+  if (limit !== null && (!Number.isFinite(limit) || limit < 0)) limit = 0;
+  if (globalMax !== undefined && globalMax !== null && Number.isFinite(Number(globalMax)) && Number(globalMax) >= 0) {
+    limit = limit === null ? Number(globalMax) : Math.min(limit, Number(globalMax));
+  }
+  return limit;
+}
+
+// Quem está gravando, a partir do token + cadastro atual no servidor
+// (nunca confiar só no papel que veio no token).
+function resolveActor(loja, payload) {
+  const data = loja.data && typeof loja.data === 'object' ? loja.data : {};
+  if (payload.userId === 'admin_' + loja.id) {
+    return { id: payload.userId, name: loja.adminNome, role: 'ADMIN', owner: true, subject: { role: 'ADMIN', active: true } };
+  }
+  const users = Array.isArray(data.users) ? data.users : [];
+  const user = users.find((u) => u && u.id === payload.userId);
+  if (user) {
+    return { id: user.id, name: user.name, role: user.role, subject: subjectOf(user, user.role) };
+  }
+  const sellers = Array.isArray(data.sellers) ? data.sellers : [];
+  const seller = sellers.find((s) => s && (s.id === payload.sellerId || 'usr_' + s.id === payload.userId));
+  if (seller) {
+    return { id: 'usr_' + seller.id, sellerId: seller.id, name: seller.name, role: 'SELLER', subject: subjectOf(seller, 'SELLER') };
+  }
+  return null;
+}
+
+const stable = (v) => JSON.stringify(v ?? null);
+function diffCollection(oldList, newList) {
+  const oldMap = new Map((Array.isArray(oldList) ? oldList : []).filter((x) => x && x.id).map((x) => [x.id, x]));
+  const newMap = new Map((Array.isArray(newList) ? newList : []).filter((x) => x && x.id).map((x) => [x.id, x]));
+  const added = [], removed = [], changed = [];
+  for (const [id, item] of newMap) {
+    if (!oldMap.has(id)) added.push(item);
+    else if (stable(oldMap.get(id)) !== stable(item)) changed.push({ before: oldMap.get(id), after: item });
+  }
+  for (const [id, item] of oldMap) if (!newMap.has(id)) removed.push(item);
+  return { added, removed, changed };
+}
+
+// Retorna mensagem de recusa ou null se a gravação é permitida.
+function validateStatePermissions(loja, payload, newData) {
+  // Sanitiza overrides antes de comparar/gravar (críticas fora para
+  // não-ADMIN, iguais ao perfil removidos) — inclusive para o dono.
+  for (const u of Array.isArray(newData.users) ? newData.users : []) {
+    if (u && typeof u === 'object') u.customPermissions = sanitizeOverrides(u.role || 'SELLER', u.customPermissions);
+  }
+  for (const sel of Array.isArray(newData.sellers) ? newData.sellers : []) {
+    if (sel && typeof sel === 'object' && sel.customPermissions !== undefined) {
+      sel.customPermissions = sanitizeOverrides('SELLER', sel.customPermissions);
+    }
+  }
+  const oldData = loja.data && typeof loja.data === 'object' ? loja.data : null;
+  if (!oldData) return null; // primeira gravação da loja (bootstrap)
+  const actor = resolveActor(loja, payload);
+  if (!actor) return 'Usuário da sessão não encontrado no cadastro da loja.';
+  if (actor.owner) return null; // dono da loja (Administrador)
+  const can = (key) => effectivePermission(actor.subject, key);
+  const deny = (what) => `Você não tem permissão para ${what}.`;
+
+  // --- Usuários, vendedores e senhas internas: só Administrador ---
+  const usersDiff = diffCollection(oldData.users, newData.users);
+  const sellersDiff = diffCollection(oldData.sellers, newData.sellers);
+  const authChanged = stable(oldData.auth || {}) !== stable(newData.auth || {});
+  if (actor.role !== 'ADMIN') {
+    if (usersDiff.added.length || usersDiff.removed.length || usersDiff.changed.length) {
+      return deny('alterar usuários ou permissões');
+    }
+    if (authChanged) return deny('alterar senhas de usuários');
+    // Vendedor/supervisor não altera cadastro de vendedor (inclui o próprio
+    // e suas permissões); exceção: nenhum campo pode mudar.
+    if (sellersDiff.added.length || sellersDiff.removed.length || sellersDiff.changed.length) {
+      return deny('alterar vendedores ou permissões');
+    }
+  } else {
+    // Administrador não altera as próprias permissões/perfil.
+    for (const { before, after } of usersDiff.changed) {
+      if (before.id === actor.id && (
+        before.role !== after.role
+        || stable(before.customPermissions || {}) !== stable(after.customPermissions || {})
+        || (before.discountLimitPercent ?? null) !== (after.discountLimitPercent ?? null)
+      )) return 'Você não pode alterar o seu próprio perfil ou permissões.';
+    }
+  }
+  // --- Configurações da loja ---
+  if (stable(oldData.settings || {}) !== stable(newData.settings || {}) && !can('admin.companySettings')) {
+    return deny('alterar as configurações da empresa');
+  }
+
+  // --- Vendas: criar, cancelar, desconto e preço ---
+  const salesDiff = diffCollection(oldData.sales, newData.sales);
+  const oldProducts = new Map((Array.isArray(oldData.products) ? oldData.products : []).map((p) => [p.id, p]));
+  for (const sale of salesDiff.added) {
+    if (!can('pdv.sell')) return deny('realizar vendas');
+    const subtotal = Number(sale.subtotal) || 0;
+    const discount = Number(sale.discountTotal) || 0;
+    if (discount > 0) {
+      if (!can('pdv.discount')) return deny('aplicar descontos');
+      const limit = effectiveDiscountLimit(actor.subject, oldData.settings?.maxDiscountPercent);
+      const percent = subtotal > 0 ? (discount / subtotal) * 100 : 0;
+      if (limit !== null && percent > limit + 1e-9) {
+        return `Desconto de ${percent.toFixed(2).replace('.', ',')}% acima do limite autorizado de ${limit}% para o seu usuário.`;
+      }
+    }
+    for (const item of Array.isArray(sale.items) ? sale.items : []) {
+      const prod = oldProducts.get(item.productId);
+      if (prod && Math.abs(Number(item.unitPrice) - Number(prod.salePrice)) > 0.009 && !can('pdv.changePrice')) {
+        return deny('alterar preços durante a venda');
+      }
+    }
+  }
+  for (const { before, after } of salesDiff.changed) {
+    if (before.status !== 'CANCELADA' && after.status === 'CANCELADA') {
+      if (!can('pdv.cancelSale')) return deny('cancelar vendas');
+    } else if (actor.role !== 'ADMIN') {
+      return deny('alterar vendas já registradas');
+    }
+  }
+  if (salesDiff.removed.length && actor.role !== 'ADMIN') return deny('excluir vendas');
+
+  // --- Caixa ---
+  const regDiff = diffCollection(oldData.cashRegisters, newData.cashRegisters);
+  if (regDiff.added.length && !can('cash.open')) return deny('abrir o caixa');
+  for (const { before, after } of regDiff.changed) {
+    if (before.status === 'OPEN' && after.status === 'CLOSED' && !can('cash.close')) return deny('fechar o caixa');
+  }
+  if (regDiff.removed.length && actor.role !== 'ADMIN') return deny('excluir caixas');
+  const movDiff = diffCollection(oldData.cashMovements, newData.cashMovements);
+  for (const mov of movDiff.added) {
+    if (mov.type === 'SANGRIA' && !can('cash.sangria')) return deny('fazer sangria');
+    if (mov.type === 'SUPRIMENTO' && mov.reason !== 'Fundo inicial de troco para abertura' && !can('cash.suprimento')) {
+      return deny('fazer suprimento');
+    }
+    if (mov.type === 'ESTORNO_VENDA' && !can('pdv.cancelSale')) return deny('cancelar vendas');
+  }
+  if ((movDiff.changed.length || movDiff.removed.length) && actor.role !== 'ADMIN') {
+    return deny('alterar movimentações de caixa');
+  }
+  const closingDiff = diffCollection(oldData.cashClosings, newData.cashClosings);
+  if (closingDiff.added.length && !can('cash.close')) return deny('fechar o caixa');
+  if ((closingDiff.changed.length || closingDiff.removed.length) && actor.role !== 'ADMIN') {
+    return deny('alterar fechamentos de caixa');
+  }
+
+  // --- Produtos e estoque ---
+  // Venda/cancelamento mexem no estoque dos produtos: nesses casos a
+  // mudança de currentStock/stockBySize é consequência permitida.
+  const saleTouched = salesDiff.added.length > 0
+    || salesDiff.changed.some(({ before, after }) => before.status !== 'CANCELADA' && after.status === 'CANCELADA');
+  const prodDiff = diffCollection(oldData.products, newData.products);
+  if (prodDiff.added.length && !can('stock.create')) return deny('cadastrar produtos');
+  if (prodDiff.removed.length && !can('stock.delete')) return deny('excluir produtos');
+  for (const { before, after } of prodDiff.changed) {
+    const stripStock = (p) => { const c = { ...p }; delete c.currentStock; delete c.stockBySize; return c; };
+    if (stable(stripStock(before)) !== stable(stripStock(after))) {
+      if (before.active !== false && after.active === false && stable({ ...stripStock(before), active: false }) === stable(stripStock(after))) {
+        if (!can('stock.delete')) return deny('excluir produtos');
+      } else if (!can('stock.edit')) {
+        return deny('editar produtos');
+      }
+    } else if (!saleTouched && !can('stock.adjust') && !can('stock.entry') && !can('stock.exit')) {
+      return deny('alterar o estoque');
+    }
+  }
+  const stockMovDiff = diffCollection(oldData.stockMovements, newData.stockMovements);
+  for (const mov of stockMovDiff.added) {
+    const type = String(mov.movementType || '');
+    if (type === 'SAIDA_VENDA' || type === 'CANCELAMENTO_VENDA') continue;
+    if (type.startsWith('ENTRADA') && !can('stock.entry')) return deny('registrar entradas de estoque');
+    if (type.startsWith('SAIDA') && !can('stock.exit')) return deny('registrar saídas de estoque');
+    if (type === 'AJUSTE_INVENTARIO' && !can('stock.adjust')) return deny('realizar ajustes de estoque');
+  }
+  if ((stockMovDiff.changed.length || stockMovDiff.removed.length) && actor.role !== 'ADMIN') {
+    return deny('alterar movimentações de estoque');
+  }
+  const purchDiff = diffCollection(oldData.purchases, newData.purchases);
+  if (purchDiff.added.length && !can('stock.entry')) return deny('registrar entradas de mercadoria');
+  if ((purchDiff.changed.length || purchDiff.removed.length) && actor.role !== 'ADMIN') {
+    return deny('alterar entradas de mercadoria');
+  }
+  const suppDiff = diffCollection(oldData.suppliers, newData.suppliers);
+  if ((suppDiff.added.length || suppDiff.changed.length || suppDiff.removed.length) && !can('stock.edit')) {
+    return deny('alterar fornecedores');
+  }
+
+  // --- Comissões e logs: sem apagar/reescrever histórico ---
+  const commDiff = diffCollection(oldData.sellerCommissions, newData.sellerCommissions);
+  if ((commDiff.changed.length || commDiff.removed.length) && !can('reports.financial')) {
+    return deny('alterar comissões');
+  }
+  const auditDiff = diffCollection(oldData.auditLogs, newData.auditLogs);
+  if ((auditDiff.changed.length || auditDiff.removed.length) && actor.role !== 'ADMIN') {
+    return deny('alterar logs de atividades');
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
 // Handlers — dados da loja (isolamento aplicado aqui)
 // ---------------------------------------------------------------------------
 async function handleGetState(req, res) {
@@ -991,6 +1283,15 @@ async function handlePostState(req, res, body) {
     return sendJson(res, 409, {
       error: 'revision_desatualizada',
       message: 'Os dados no servidor são mais recentes (outro aparelho salvou). Recarregando a versão do servidor.',
+      data: auth.loja.data || null,
+      dataRevision: serverRevision,
+    });
+  }
+  const permissionError = validateStatePermissions(auth.loja, auth.payload, data);
+  if (permissionError) {
+    return sendJson(res, 403, {
+      error: permissionError,
+      code: 'SEM_PERMISSAO',
       data: auth.loja.data || null,
       dataRevision: serverRevision,
     });
