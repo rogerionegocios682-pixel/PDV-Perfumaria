@@ -1102,6 +1102,14 @@ function validateStatePermissions(loja, payload, newData) {
       sel.customPermissions = sanitizeOverrides('SELLER', sel.customPermissions);
     }
   }
+  // --- Logomarca da loja: formato e tamanho validados no servidor ---
+  const logo = newData.settings && typeof newData.settings === 'object' ? newData.settings.logoDataUrl : undefined;
+  if (logo !== undefined && logo !== null && logo !== '') {
+    if (typeof logo !== 'string' || logo.length > 260000
+      || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(logo)) {
+      return 'Logomarca inválida ou muito grande. Envie PNG, JPG ou WebP otimizado em Configurações.';
+    }
+  }
   const oldData = loja.data && typeof loja.data === 'object' ? loja.data : null;
   if (!oldData) return null; // primeira gravação da loja (bootstrap)
   const actor = resolveActor(loja, payload);

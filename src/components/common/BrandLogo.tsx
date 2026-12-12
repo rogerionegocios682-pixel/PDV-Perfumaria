@@ -27,3 +27,19 @@ export const BrandLogo: React.FC<{ dark?: boolean; compact?: boolean }> = ({ dar
     </span>
   </span>
 );
+
+/** Logo da loja enviada em Configurações; sem envio, mantém a marca Herculano. */
+export const StoreLogo: React.FC<{
+  logoDataUrl?: string;
+  storeName?: string;
+  className?: string;
+}> = ({ logoDataUrl, storeName, className = 'h-10 w-10' }) =>
+  logoDataUrl ? (
+    <img
+      src={logoDataUrl}
+      alt={storeName ? `Logomarca de ${storeName}` : 'Logomarca da loja'}
+      className={`${className} rounded-lg object-contain bg-white`}
+    />
+  ) : (
+    <BrandMark className={className} />
+  );

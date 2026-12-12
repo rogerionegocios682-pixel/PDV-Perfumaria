@@ -418,4 +418,6 @@ export interface StoreSettings {
   lowStockThreshold: number;
   defaultMinStock?: number;
   maxDiscountPercent?: number;
+  /** Logomarca da loja (data URL JPEG otimizada). Sem ela, usa a marca Herculano. */
+  logoDataUrl?: string;
 }

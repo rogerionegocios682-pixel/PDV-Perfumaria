@@ -29,6 +29,7 @@ import {
   Line,
 } from 'recharts';
 import { db } from '../services/db';
+import { StoreLogo } from '../components/common/BrandLogo';
 import { useAuth } from '../context/AuthContext';
 import { Sale, Product, PaymentMethod, Seller, SellerCommission } from '../types';
 
@@ -177,6 +178,10 @@ export const Reports: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-stone-200/80 shadow-xs">
         <div>
+          <div className="flex items-center space-x-3 mb-2">
+            <StoreLogo logoDataUrl={db.getSettings().logoDataUrl} storeName={db.getSettings().storeName} className="h-11 w-auto max-w-[140px]" />
+            <span className="font-serif font-bold text-stone-900">{db.getSettings().storeName}</span>
+          </div>
           <div className="flex items-center space-x-2 text-stone-500 text-xs font-semibold uppercase tracking-wider mb-1">
             <BarChart3 className="w-3.5 h-3.5 text-stone-700" />
             <span>Inteligência &amp; Desempenho Financeiro</span>

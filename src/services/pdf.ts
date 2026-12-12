@@ -8,24 +8,73 @@ function esc(s: string): string {
   return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
 }
 
+interface PdfOptions {
+  logoDataUrl?: string;
+}
+
+/** Extrai bytes e dimensões de uma data URL JPEG (formato gerado pelo upload da logo). */
+function parseJpegDataUrl(dataUrl?: string): { bytes: Uint8Array; width: number; height: number } | null {
+  if (!dataUrl) return null;
+  const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+  if (!match) return null;
+  try {
+    const binary = atob(match[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    let i = 2;
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) { i++; continue; }
+      const marker = bytes[i + 1];
+      if (marker === 0xc0 || marker === 0xc2) {
+        const height = (bytes[i + 5] << 8) | bytes[i + 6];
+        const width = (bytes[i + 7] << 8) | bytes[i + 8];
+        if (width > 0 && height > 0) return { bytes, width, height };
+        return null;
+      }
+      const length = (bytes[i + 2] << 8) | bytes[i + 3];
+      if (length < 2) return null;
+      i += 2 + length;
+    }
+  } catch { /* logo inválida: PDF sai com a marca padrão */ }
+  return null;
+}
+
 /** Gera um PDF de verdade (sem biblioteca externa) e baixa o arquivo. */
-export function downloadPdf(filename: string, title: string, lines: string[]): Blob {
+export function downloadPdf(filename: string, title: string, lines: string[], options: PdfOptions = {}): Blob {
   const pageLines = 46;
   const pages: string[][] = [];
   for (let i = 0; i < Math.max(lines.length, 1); i += pageLines) pages.push(lines.slice(i, i + pageLines));
-  const objects: string[] = [];
-  const add = (body: string) => { objects.push(body); return objects.length; };
+  const logo = parseJpegDataUrl(options.logoDataUrl);
+  type Obj = { head: string; stream?: Uint8Array | string };
+  const objects: Obj[] = [];
+  const add = (head: string, stream?: Uint8Array | string) => { objects.push({ head, stream }); return objects.length; };
   const fontId = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
   const fontBoldId = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
+  const logoId = logo
+    ? add(`<< /Type /XObject /Subtype /Image /Width ${logo.width} /Height ${logo.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${logo.bytes.length} >>`, logo.bytes)
+    : 0;
   const pageIds: number[] = [];
   for (const page of pages) {
-    // Logomarca PDV Gestao - Herculano Gestor (vetor): selo terracota, H creme, barra dourada
-    let content = '0.54 0.29 0.16 rg 48 786 34 34 re f\n'
-      + '1 0.97 0.93 rg 57 793 5 20 re f 68 793 5 20 re f\n'
-      + '0.85 0.64 0.25 rg 60 800 16 4 re f\n'
-      + `BT /F2 13 Tf 92 806 Td (PDV Gestao) Tj ET\n`
-      + `BT /F1 8 Tf 92 794 Td (HERCULANO GESTOR) Tj ET\n`
-      + `BT /F2 15 Tf 48 762 Td (${esc(title)}) Tj ET\n`;
+    let content: string;
+    if (logo) {
+      // Logo da loja no topo (máx. 110x42), assinatura Herculano ao lado.
+      const scale = Math.min(110 / logo.width, 42 / logo.height);
+      const w = Math.max(1, Math.round(logo.width * scale));
+      const h = Math.max(1, Math.round(logo.height * scale));
+      const textX = 48 + w + 12;
+      content = `q ${w} 0 0 ${h} 48 ${820 - h} cm /Logo Do Q\n`
+        + `BT /F2 13 Tf ${textX} 806 Td (PDV Gestao) Tj ET\n`
+        + `BT /F1 8 Tf ${textX} 794 Td (HERCULANO GESTOR) Tj ET\n`
+        + `BT /F2 15 Tf 48 762 Td (${esc(title)}) Tj ET\n`;
+    } else {
+      // Logomarca PDV Gestao - Herculano Gestor (vetor): selo terracota, H creme, barra dourada
+      content = '0.54 0.29 0.16 rg 48 786 34 34 re f\n'
+        + '1 0.97 0.93 rg 57 793 5 20 re f 68 793 5 20 re f\n'
+        + '0.85 0.64 0.25 rg 60 800 16 4 re f\n'
+        + `BT /F2 13 Tf 92 806 Td (PDV Gestao) Tj ET\n`
+        + `BT /F1 8 Tf 92 794 Td (HERCULANO GESTOR) Tj ET\n`
+        + `BT /F2 15 Tf 48 762 Td (${esc(title)}) Tj ET\n`;
+    }
     let y = 732;
     for (const line of page) {
       const bold = line.startsWith('**');
@@ -33,22 +82,38 @@ export function downloadPdf(filename: string, title: string, lines: string[]): B
       content += `BT /${bold ? 'F2' : 'F1'} ${bold ? 11 : 10} Tf 48 ${y} Td (${esc(text)}) Tj ET\n`;
       y -= 15;
     }
-    const streamId = add(`<< /Length ${content.length} >>\nstream\n${content}endstream`);
-    pageIds.push(add(`<< /Type /Page /Parent PAGES_ID 0 R /MediaBox [0 0 595 842] /Contents ${streamId} 0 R /Resources << /Font << /F1 ${fontId} 0 R /F2 ${fontBoldId} 0 R >> >> >>`));
+    const streamId = add(`<< /Length ${content.length} >>`, content);
+    const xobject = logo ? ` /XObject << /Logo ${logoId} 0 R >>` : '';
+    pageIds.push(add(`<< /Type /Page /Parent PAGES_ID 0 R /MediaBox [0 0 595 842] /Contents ${streamId} 0 R /Resources << /Font << /F1 ${fontId} 0 R /F2 ${fontBoldId} 0 R >>${xobject} >> >>`));
   }
   const pagesId = add(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageIds.length} >>`);
   const catalogId = add(`<< /Type /Catalog /Pages ${pagesId} 0 R >>`);
-  let pdf = '%PDF-1.4\n';
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const push = (chunk: Uint8Array | string) => {
+    const bytes = typeof chunk === 'string' ? encoder.encode(chunk) : chunk;
+    chunks.push(bytes);
+    size += bytes.length;
+  };
+  push('%PDF-1.4\n');
   const offsets: number[] = [];
-  objects.forEach((body, i) => {
-    offsets.push(pdf.length);
-    pdf += `${i + 1} 0 obj\n${body.replace('PAGES_ID', String(pagesId))}\nendobj\n`;
+  objects.forEach((obj, i) => {
+    offsets.push(size);
+    if (obj.stream !== undefined) {
+      push(`${i + 1} 0 obj\n${obj.head.replace('PAGES_ID', String(pagesId))}\nstream\n`);
+      push(obj.stream);
+      push('\nendstream\nendobj\n');
+    } else {
+      push(`${i + 1} 0 obj\n${obj.head.replace('PAGES_ID', String(pagesId))}\nendobj\n`);
+    }
   });
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (const off of offsets) pdf += `${String(off).padStart(10, '0')} 00000 n \n`;
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xref}\n%%EOF`;
-  const blob = new Blob([pdf], { type: 'application/pdf' });
+  const xref = size;
+  let tail = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const off of offsets) tail += `${String(off).padStart(10, '0')} 00000 n \n`;
+  tail += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  push(tail);
+  const blob = new Blob(chunks as BlobPart[], { type: 'application/pdf' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = filename; a.click();
@@ -86,7 +151,7 @@ export function saleReceiptLines(sale: Sale, settings: StoreSettings): string[] 
 }
 
 export function downloadSalePdf(sale: Sale, settings: StoreSettings): Blob {
-  return downloadPdf(`venda-${sale.saleNumber}.pdf`, `Comprovante de venda #${sale.saleNumber}`, saleReceiptLines(sale, settings));
+  return downloadPdf(`venda-${sale.saleNumber}.pdf`, `Comprovante de venda #${sale.saleNumber}`, saleReceiptLines(sale, settings), { logoDataUrl: settings.logoDataUrl });
 }
 
 export function closingLines(closing: CashClosing, sales: Sale[], settings: StoreSettings): string[] {
@@ -124,5 +189,5 @@ export function closingLines(closing: CashClosing, sales: Sale[], settings: Stor
 }
 
 export function downloadClosingPdf(closing: CashClosing, sales: Sale[], settings: StoreSettings): Blob {
-  return downloadPdf(`fechamento-caixa-${closing.closedAt.slice(0, 10)}.pdf`, 'Fechamento de caixa', closingLines(closing, sales, settings));
+  return downloadPdf(`fechamento-caixa-${closing.closedAt.slice(0, 10)}.pdf`, 'Fechamento de caixa', closingLines(closing, sales, settings), { logoDataUrl: settings.logoDataUrl });
 }

@@ -20,6 +20,7 @@ import { useAuth } from '../context/AuthContext';
 import { db } from '../services/db';
 import { CashRegister, CashMovement } from '../types';
 import { downloadClosingPdf } from '../services/pdf';
+import { StoreLogo } from '../components/common/BrandLogo';
 
 export const Cash: React.FC = () => {
   const { isCashOpen, activeRegister, drawerStats, openCash, closeCash, addMovement } = useCash();
@@ -735,7 +736,10 @@ export const Cash: React.FC = () => {
               return (
                 <div className="p-6 space-y-3 text-xs font-mono">
                   <div className="text-center border-b pb-2">
-                    <div className="font-bold text-sm">ELEGANCE PERFUMARIA &amp; CALÇADOS</div>
+                    <div className="flex justify-center mb-1">
+                      <StoreLogo logoDataUrl={db.getSettings().logoDataUrl} storeName={db.getSettings().storeName} className={db.getSettings().logoDataUrl ? 'max-h-14 w-auto max-w-[160px]' : 'w-8 h-8'} />
+                    </div>
+                    <div className="font-bold text-sm uppercase">{db.getSettings().storeName}</div>
                     <div className="text-[10px] text-stone-500">RELATÓRIO DE FECHAMENTO DE CAIXA</div>
                   </div>
 

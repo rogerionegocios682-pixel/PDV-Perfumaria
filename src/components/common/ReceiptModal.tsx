@@ -3,7 +3,7 @@ import { Printer, X, CheckCircle, Download, Sparkles } from 'lucide-react';
 import { Sale, StoreSettings } from '../../types';
 import { db } from '../../services/db';
 import { downloadSalePdf } from '../../services/pdf';
-import { BrandMark } from './BrandLogo';
+import { StoreLogo } from './BrandLogo';
 
 interface ReceiptModalProps {
   sale: Sale | null;
@@ -40,8 +40,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClos
         <div id="printable-receipt" className="p-6 overflow-y-auto font-mono text-xs text-stone-800 space-y-4 bg-amber-50/20">
           {/* Header */}
           <div className="text-center border-b border-dashed border-stone-300 pb-3 space-y-1">
+            <div className="flex justify-center mb-1">
+              <StoreLogo logoDataUrl={settings.logoDataUrl} storeName={settings.storeName} className={settings.logoDataUrl ? 'max-h-16 w-auto max-w-[180px]' : 'w-8 h-8'} />
+            </div>
             <div className="flex justify-center items-center space-x-1.5 text-amber-800 mb-1">
-              <BrandMark className="w-6 h-6" />
               <span className="font-serif font-bold text-sm tracking-wider uppercase">{settings.storeName}</span>
             </div>
             <div className="text-[11px] text-stone-600">{settings.address}</div>
