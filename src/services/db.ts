@@ -1,3 +1,4 @@
+import { api, ApiError } from './api';
 import {
   Product,
   Supplier,
@@ -45,7 +46,32 @@ const STORAGE_KEYS = {
   CURRENT_SELLER: 'perfumaria_current_seller_v1',
   AUTH: 'elegance_auth_v2',
   SESSION: 'elegance_session_v2',
+  REMOTE: 'elegance_remote_v3',
 };
+
+// Coleções da loja que sincronizam com o banco compartilhado (Firebase/Firestore).
+const REMOTE_DATA_KEYS: Record<string, string> = {
+  products: STORAGE_KEYS.PRODUCTS,
+  suppliers: STORAGE_KEYS.SUPPLIERS,
+  stockMovements: STORAGE_KEYS.STOCK_MOVEMENTS,
+  purchases: STORAGE_KEYS.PURCHASES,
+  sales: STORAGE_KEYS.SALES,
+  cashRegisters: STORAGE_KEYS.CASH_REGISTERS,
+  cashMovements: STORAGE_KEYS.CASH_MOVEMENTS,
+  cashClosings: STORAGE_KEYS.CASH_CLOSINGS,
+  auditLogs: STORAGE_KEYS.AUDIT_LOGS,
+  users: STORAGE_KEYS.USERS,
+  sellers: STORAGE_KEYS.SELLERS,
+  sellerCommissions: STORAGE_KEYS.SELLER_COMMISSIONS,
+  settings: STORAGE_KEYS.SETTINGS,
+  auth: STORAGE_KEYS.AUTH,
+};
+
+export interface RemoteSession {
+  token: string;
+  lojaId: string;
+  dataRevision: number;
+}
 
 // Seed Users
 const INITIAL_USERS: User[] = [
@@ -660,6 +686,11 @@ const INITIAL_AUDIT_LOGS: AuditLog[] = [
 
 // Database Manager Helper
 class DatabaseService {
+  private syncTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncing = false;
+  private syncPending = false;
+  private suppressSync = false;
+
   private get<T>(key: string, defaultValue: T): T {
     try {
       const data = localStorage.getItem(key);
@@ -675,6 +706,9 @@ class DatabaseService {
       localStorage.setItem(key, JSON.stringify(value));
     } catch (e) {
       console.error(`Erro ao salvar dados no storage ${key}:`, e);
+    }
+    if (!this.suppressSync && Object.values(REMOTE_DATA_KEYS).includes(key)) {
+      this.scheduleSync();
     }
   }
 
@@ -785,6 +819,136 @@ class DatabaseService {
   public setSession(user: User | null): void {
     this.set(STORAGE_KEYS.SESSION, user);
     if (user) this.setCurrentUser(user);
+  }
+
+  // --- BANCO COMPARTILHADO (Firebase/Firestore via /api) ---
+  public getRemoteSession(): RemoteSession | null {
+    return this.get<RemoteSession | null>(STORAGE_KEYS.REMOTE, null);
+  }
+
+  public setRemoteSession(session: RemoteSession | null): void {
+    this.suppressSync = true;
+    this.set(STORAGE_KEYS.REMOTE, session);
+    this.suppressSync = false;
+  }
+
+  /** Fotografia dos dados da loja logada, para gravar no servidor. */
+  public exportRemoteData(): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [field, key] of Object.entries(REMOTE_DATA_KEYS)) {
+      out[field] = this.get(key, field === 'settings' ? INITIAL_SETTINGS : field === 'auth' ? {} : []);
+    }
+    return out;
+  }
+
+  /** Aplica os dados da loja vindos do servidor (isolamento: chave ausente vira vazia). */
+  public applyRemoteData(data: Record<string, unknown> | null): void {
+    this.suppressSync = true;
+    for (const [field, key] of Object.entries(REMOTE_DATA_KEYS)) {
+      const fallback = field === 'settings' ? INITIAL_SETTINGS : field === 'auth' ? {} : [];
+      this.set(key, data && data[field] !== undefined ? data[field] : fallback);
+    }
+    this.suppressSync = false;
+  }
+
+  /** Dados limpos para uma loja nova (sem produtos/vendas de demonstração). */
+  public buildFreshStoreData(lojaId: string, nomeLoja: string, adminNome: string, adminEmail: string): Record<string, unknown> {
+    return {
+      products: [],
+      suppliers: [],
+      stockMovements: [],
+      purchases: [],
+      sales: [],
+      cashRegisters: [],
+      cashMovements: [],
+      cashClosings: [],
+      auditLogs: [],
+      users: [{
+        id: 'admin_' + lojaId,
+        name: adminNome,
+        email: adminEmail,
+        role: 'ADMIN',
+        active: true,
+        createdAt: new Date().toISOString(),
+      }],
+      sellers: [],
+      sellerCommissions: [],
+      settings: { ...INITIAL_SETTINGS, storeName: nomeLoja, cnpj: '', phone: '', address: '' },
+      auth: {},
+    };
+  }
+
+  /**
+   * Há dados reais neste navegador da versão antiga (só localStorage)?
+   * A demonstração automática não conta: só migra se alguém definiu senha,
+   * cadastrou produto/venda fora da demonstração ou trocou o nome da loja.
+   */
+  public hasLocalDataWorthMigrating(): boolean {
+    if (Object.keys(this.getAuth()).length > 0) return true;
+    const seedProductIds = new Set([...INITIAL_PRODUCTS, ...INITIAL_SHOES].map((p) => p.id));
+    if (this.getProducts().some((p) => !seedProductIds.has(p.id))) return true;
+    const seedSaleIds = new Set(INITIAL_SALES.map((s) => s.id));
+    if (this.getSales().some((s) => !seedSaleIds.has(s.id))) return true;
+    const name = this.getSettings().storeName;
+    if (name && name !== INITIAL_SETTINGS.storeName && name !== 'Perfumaria Elegance & Fragrâncias') return true;
+    return false;
+  }
+
+  /** Limpa os dados da loja deste navegador (ao sair, nada fica para o próximo login). */
+  public clearLocalStoreData(): void {
+    this.applyRemoteData(null);
+    this.suppressSync = true;
+    this.set(STORAGE_KEYS.SESSION, null);
+    this.set(STORAGE_KEYS.CURRENT_SELLER, null);
+    this.suppressSync = false;
+  }
+
+  private scheduleSync(): void {
+    if (!this.getRemoteSession()) return;
+    this.syncPending = true;
+    if (this.syncTimer) clearTimeout(this.syncTimer);
+    this.syncTimer = setTimeout(() => { void this.syncNow(); }, 900);
+  }
+
+  /** Grava os dados da loja no servidor. Retorna false se não conseguiu. */
+  public async syncNow(): Promise<boolean> {
+    const session = this.getRemoteSession();
+    if (!session) return false;
+    if (this.syncing) { this.syncPending = true; return false; }
+    this.syncing = true;
+    this.syncPending = false;
+    try {
+      const res = await api.postState(session.token, this.exportRemoteData(), session.dataRevision);
+      const current = this.getRemoteSession();
+      if (current && current.token === session.token) {
+        this.setRemoteSession({ ...current, dataRevision: res.dataRevision });
+      }
+      return true;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409 && e.data !== undefined) {
+        // Outro aparelho salvou antes: vale a versão do servidor.
+        this.applyRemoteData(e.data);
+        const current = this.getRemoteSession();
+        if (current) this.setRemoteSession({ ...current, dataRevision: e.dataRevision ?? current.dataRevision });
+        window.location.reload();
+        return false;
+      }
+      if (e instanceof ApiError && e.status === 401) {
+        // Loja desativada ou sessão encerrada: volta para o login.
+        this.setRemoteSession(null);
+        this.clearLocalStoreData();
+        window.location.reload();
+        return false;
+      }
+      console.error('Falha ao sincronizar com o servidor; tentando de novo em 5s.', e);
+      this.syncPending = true;
+      if (this.syncTimer) clearTimeout(this.syncTimer);
+      this.syncTimer = setTimeout(() => { void this.syncNow(); }, 5000);
+      return false;
+    } finally {
+      this.syncing = false;
+      if (this.syncPending && this.getRemoteSession()) this.scheduleSync();
+    }
   }
 
   // --- USERS & AUTH ---
