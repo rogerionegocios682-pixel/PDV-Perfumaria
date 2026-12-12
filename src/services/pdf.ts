@@ -133,6 +133,9 @@ export function saleReceiptLines(sale: Sale, settings: StoreSettings): string[] 
     `Operador(a): ${sale.userName}`,
   ];
   if (sale.sellerName) lines.push(`Vendedor(a): ${sale.sellerName}`);
+  if (sale.origin === 'CATALOGO_DIGITAL' || sale.catalogOrderId) {
+    lines.push(`Origem: Catalogo Digital${sale.catalogOrderNumber ? ` - pedido ${sale.catalogOrderNumber}` : ''}`);
+  }
   if (sale.customerName) lines.push(`Cliente: ${sale.customerName}${sale.customerDocument ? ` (${sale.customerDocument})` : ''}`);
   lines.push('', '**Itens');
   for (const i of sale.items) {
@@ -171,6 +174,18 @@ export function closingLines(closing: CashClosing, sales: Sale[], settings: Stor
     `Outras vendas: ${money(closing.totalOtherSales)}`,
     `**Total de vendas do dia: ${money(closing.totalSales)}`,
     '',
+    '**Resumo por origem',
+    `Vendas PDV: ${money(closing.totalPdvSales ?? closing.totalSales)}`,
+    `  PDV dinheiro: ${money(closing.pdvCashSales ?? closing.totalCashSales)}`,
+    `  PDV Pix: ${money(closing.pdvPixSales ?? closing.totalPixSales)}`,
+    `  PDV cartao: ${money(closing.pdvCardSales ?? (closing.totalDebitSales + closing.totalCreditSales))}`,
+    `Vendas Catalogo Digital: ${money(closing.totalCatalogSales || 0)}`,
+    `  Catalogo Pix: ${money(closing.catalogPixSales || 0)}`,
+    `  Catalogo presencial dinheiro: ${money(closing.catalogCashSales || 0)}`,
+    `  Catalogo presencial cartao: ${money(closing.catalogCardSales || 0)}`,
+    `**Total geral (PDV + Catalogo): ${money(closing.totalSales)}`,
+    `Pedidos do catalogo: ${closing.catalogOrdersCount || 0} pagos: ${closing.catalogPaidCount || 0} pendentes: ${closing.catalogPendingCount || 0}`, 
+    '',
     `Suprimentos: ${money(closing.totalSupplements)}`,
     `Sangrias: -${money(closing.totalSangrias)}`,
     `Despesas: -${money(closing.totalExpenses)}`,
@@ -182,7 +197,9 @@ export function closingLines(closing: CashClosing, sales: Sale[], settings: Stor
   if (closing.notes) lines.push(`Obs.: ${closing.notes}`);
   lines.push('', `**Vendas do periodo (${sales.length})`);
   for (const s of sales) {
-    lines.push(`#${s.saleNumber} ${dt(s.date)} - ${money(s.total)} - ${s.payments.map((p) => PAY[p.method] || p.method).join(' + ')}${s.sellerName ? ` - ${s.sellerName}` : ''}`);
+    const origin = s.origin === 'CATALOGO_DIGITAL' || s.catalogOrderId
+      ? `Catalogo Digital${s.catalogOrderNumber ? ` ${s.catalogOrderNumber}` : ''}` : 'PDV';
+    lines.push(`#${s.saleNumber} [${origin}] ${dt(s.date)} - ${money(s.total)} - ${s.payments.map((p) => PAY[p.method] || p.method).join(' + ')}${s.sellerName ? ` - ${s.sellerName}` : ''}`);
     for (const i of s.items) lines.push(`    ${i.quantity} x ${i.productName}${i.size ? ` tam. ${i.size}` : ''}${i.color ? ` ${i.color}` : ''}`);
   }
   return lines;

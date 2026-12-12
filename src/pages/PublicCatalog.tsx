@@ -1,9 +1,53 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Search, ShoppingBag, Plus, Minus, Trash2, Store, CheckCircle2, X } from 'lucide-react';
-import { api, PublicCatalog as PublicCatalogData, PublicOrderConfirmation } from '../services/api';
+import { Search, ShoppingBag, Plus, Minus, Trash2, Store, CheckCircle2, X, Copy, Paperclip, QrCode } from 'lucide-react';
+import QRCode from 'qrcode';
+import { api, PublicCatalog as PublicCatalogData, PublicOrderConfirmation, PublicReceiptInput } from '../services/api';
+import { buildPixPayload } from '../services/pix';
 import { BrandMark } from '../components/common/BrandLogo';
 
 const money = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+
+/** Lê o comprovante: imagem é comprimida; PDF até 1 MB. */
+async function readReceiptFile(file: File): Promise<PublicReceiptInput> {
+  if (file.type === 'application/pdf') {
+    if (file.size > 1024 * 1024) throw new Error('PDF muito grande. Envie arquivo de até 1 MB.');
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error('Não consegui ler o arquivo.'));
+      reader.readAsDataURL(file);
+    });
+    return { fileName: file.name, mime: 'application/pdf', dataUrl };
+  }
+  if (file.type !== 'image/jpeg' && file.type !== 'image/png') {
+    throw new Error('Comprovante deve ser imagem JPG/PNG ou PDF.');
+  }
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1400 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Não consegui preparar a imagem.');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return {
+    fileName: file.name.replace(/\.[^.]+$/, '') + '.jpg',
+    mime: 'image/jpeg',
+    dataUrl: canvas.toDataURL('image/jpeg', 0.82),
+  };
+}
+
+const FINANCIAL_LABEL: Record<string, string> = {
+  AGUARDANDO_PAGAMENTO: 'Aguardando pagamento',
+  COMPROVANTE_ENVIADO: 'Comprovante enviado — a loja vai conferir',
+  PAGAMENTO_EM_ANALISE: 'Pagamento em análise',
+  PAGAMENTO_APROVADO: 'Pagamento aprovado',
+  PAGAMENTO_RECUSADO: 'Pagamento recusado — envie um novo comprovante',
+  REEMBOLSO: 'Reembolso',
+};
 
 interface CartLine { productId: string; size?: string; quantity: number }
 
@@ -23,6 +67,11 @@ export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
   const [confirmation, setConfirmation] = useState<PublicOrderConfirmation | null>(null);
+  const [paymentOption, setPaymentOption] = useState<'PIX' | 'PRESENCIAL'>('PRESENCIAL');
+  const [receipt, setReceipt] = useState<PublicReceiptInput | null>(null);
+  const [receiptError, setReceiptError] = useState('');
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [copied, setCopied] = useState('');
   const [clientOrderKey] = useState(() => Math.random().toString(36).slice(2) + Date.now().toString(36));
 
   useEffect(() => {
@@ -42,6 +91,39 @@ export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
   const productById = useMemo(() => new Map((data?.products || []).map((p) => [p.id, p])), [data]);
   const cartCount = cart.reduce((acc, l) => acc + l.quantity, 0);
   const cartTotal = cart.reduce((acc, l) => acc + (productById.get(l.productId)?.price || 0) * l.quantity, 0);
+  const pixPayload = data?.pix && cartTotal > 0 ? buildPixPayload(data.pix, cartTotal) : '';
+
+  useEffect(() => {
+    if (!pixPayload || paymentOption !== 'PIX') { setQrDataUrl(''); return; }
+    let alive = true;
+    QRCode.toDataURL(pixPayload, { width: 260, margin: 1 })
+      .then((url) => { if (alive) setQrDataUrl(url); })
+      .catch(() => { if (alive) setQrDataUrl(''); });
+    return () => { alive = false; };
+  }, [pixPayload, paymentOption]);
+
+  const attachReceipt = async (file: File | undefined, afterOrder = false) => {
+    if (!file) return;
+    setReceiptError('');
+    try {
+      const prepared = await readReceiptFile(file);
+      if (afterOrder && confirmation?.orderId && confirmation.accessToken) {
+        const res = await api.publicCatalogReceipt(token, confirmation.orderId, {
+          accessToken: confirmation.accessToken,
+          receipt: prepared,
+        });
+        setConfirmation({ ...res.order, orderId: confirmation.orderId, accessToken: confirmation.accessToken });
+      } else {
+        setReceipt(prepared);
+      }
+    } catch (e) {
+      setReceiptError(e instanceof Error ? e.message : 'Não consegui anexar o comprovante.');
+    }
+  };
+  const copyText = async (text: string, label: string) => {
+    try { await navigator.clipboard.writeText(text); setCopied(label); }
+    catch { setCopied(''); }
+  };
 
   const addToCart = (productId: string) => {
     const product = productById.get(productId);
@@ -75,6 +157,8 @@ export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
         pickupLocationId: pickupId,
         pickupReference: pickupReference.trim() || undefined,
         clientOrderKey,
+        paymentOption,
+        ...(paymentOption === 'PIX' && receipt ? { receipt } : {}),
         items: cart.map((l) => ({ productId: l.productId, quantity: l.quantity, size: l.size })),
       });
       setConfirmation(res.order);
@@ -126,8 +210,38 @@ export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
           <div className="text-sm text-stone-700 space-y-1">
             <p><strong>Retirada na loja:</strong> {confirmation.pickupLocationName}</p>
             {confirmation.pickupAddress && <p className="text-stone-500">{confirmation.pickupAddress}</p>}
-            <p><strong>Pagamento:</strong> presencial na loja, no momento da retirada.</p>
-            <p><strong>Status do pagamento:</strong> Pendente</p>
+            <p><strong>Pagamento:</strong> {confirmation.paymentOption === 'PIX' ? 'Pix' : 'presencial na loja, no momento da retirada'}.</p>
+            <p><strong>Status do pagamento:</strong> {FINANCIAL_LABEL[confirmation.financialStatus] || confirmation.financialStatus}</p>
+            {confirmation.paymentOption === 'PIX' && confirmation.pix && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 space-y-1.5">
+                <p className="font-bold text-emerald-900">Pix de {money(confirmation.total)}</p>
+                <p>Beneficiário: {confirmation.pix.beneficiary}{confirmation.pix.bank ? ` · ${confirmation.pix.bank}` : ''}</p>
+                <p className="break-all text-xs">Chave: {confirmation.pix.key}</p>
+                <div className="flex gap-2 pt-1">
+                  <button onClick={() => void copyText(confirmation.pix!.key, 'chave')}
+                    className="flex items-center gap-1.5 bg-emerald-700 text-white rounded-xl px-3 py-2 text-xs font-bold">
+                    <Copy className="w-3.5 h-3.5" /> {copied === 'chave' ? 'Chave copiada' : 'Copiar chave Pix'}
+                  </button>
+                  <button onClick={() => void copyText(confirmation.pix!.payload, 'payload')}
+                    className="flex items-center gap-1.5 bg-white border border-emerald-300 text-emerald-800 rounded-xl px-3 py-2 text-xs font-bold">
+                    <QrCode className="w-3.5 h-3.5" /> {copied === 'payload' ? 'Pix copiado' : 'Pix copia e cola'}
+                  </button>
+                </div>
+                <p className="text-xs text-emerald-800">O envio do comprovante não confirma o pagamento: a loja confere e aprova.</p>
+              </div>
+            )}
+            {confirmation.paymentOption === 'PIX' && confirmation.orderId && confirmation.accessToken
+              && confirmation.financialStatus !== 'PAGAMENTO_APROVADO' && (
+              <div className="space-y-2">
+                <label className="flex items-center justify-center gap-2 bg-[#8a4b2a] text-white font-bold rounded-2xl py-3 text-sm cursor-pointer">
+                  <Paperclip className="w-4 h-4" />
+                  {confirmation.hasReceipt ? 'SUBSTITUIR COMPROVANTE' : 'ANEXAR COMPROVANTE'}
+                  <input type="file" accept="image/jpeg,image/png,application/pdf" className="hidden"
+                    onChange={(e) => void attachReceipt(e.target.files?.[0], true)} />
+                </label>
+                {receiptError && <p className="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{receiptError}</p>}
+              </div>
+            )}
           </div>
           <p className="text-xs text-stone-500 text-center">Guarde o número do pedido. A loja confirma a disponibilidade antes da retirada.</p>
         </div>
@@ -166,9 +280,54 @@ export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
               );
             })}
           </div>
-          <div className="border-t border-stone-200 pt-3 space-y-1 text-sm">
+          <div className="border-t border-stone-200 pt-3 space-y-2 text-sm">
             <div className="flex justify-between"><span>Forma de entrega</span><strong>Retirada na loja</strong></div>
-            <div className="flex justify-between"><span>Pagamento</span><strong>Presencial na loja</strong></div>
+            <div>
+              <p className="text-xs font-bold text-stone-600 mb-1.5">FORMA DE PAGAMENTO</p>
+              <div className="grid grid-cols-2 gap-2">
+                <button disabled={!data.pix} onClick={() => setPaymentOption('PIX')}
+                  className={`rounded-xl py-2.5 text-xs font-bold border disabled:opacity-40 ${paymentOption === 'PIX' ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white border-stone-200 text-stone-700'}`}>
+                  PIX{data.pix ? '' : ' (indisponível)'}
+                </button>
+                <button onClick={() => setPaymentOption('PRESENCIAL')}
+                  className={`rounded-xl py-2.5 text-xs font-bold border ${paymentOption === 'PRESENCIAL' ? 'bg-[#8a4b2a] text-white border-[#8a4b2a]' : 'bg-white border-stone-200 text-stone-700'}`}>
+                  Pagamento na loja
+                </button>
+              </div>
+            </div>
+            {paymentOption === 'PIX' && data.pix && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 space-y-2">
+                <p className="font-bold text-emerald-900">Pague {money(cartTotal)} no Pix</p>
+                {qrDataUrl && <img src={qrDataUrl} alt="QR Code Pix" className="w-44 h-44 mx-auto rounded-xl bg-white p-1" />}
+                <p className="text-xs text-stone-700">Beneficiário: <strong>{data.pix.beneficiary}</strong>{data.pix.bank ? ` · ${data.pix.bank}` : ''}</p>
+                <p className="text-xs break-all text-stone-600">Chave: {data.pix.key}</p>
+                <div className="flex gap-2">
+                  <button onClick={() => void copyText(data.pix!.key, 'chave')}
+                    className="flex-1 flex items-center justify-center gap-1.5 bg-emerald-700 text-white rounded-xl px-3 py-2 text-xs font-bold">
+                    <Copy className="w-3.5 h-3.5" /> {copied === 'chave' ? 'Chave copiada' : 'Copiar chave Pix'}
+                  </button>
+                  <button onClick={() => void copyText(pixPayload, 'payload')}
+                    className="flex-1 flex items-center justify-center gap-1.5 bg-white border border-emerald-300 text-emerald-800 rounded-xl px-3 py-2 text-xs font-bold">
+                    <QrCode className="w-3.5 h-3.5" /> {copied === 'payload' ? 'Pix copiado' : 'Pix copia e cola'}
+                  </button>
+                </div>
+                <label className="flex items-center justify-center gap-2 bg-white border border-emerald-300 text-emerald-800 font-bold rounded-xl py-2.5 text-xs cursor-pointer">
+                  <Paperclip className="w-4 h-4" /> {receipt ? 'SUBSTITUIR COMPROVANTE' : 'ANEXAR COMPROVANTE'}
+                  <input type="file" accept="image/jpeg,image/png,application/pdf" className="hidden"
+                    onChange={(e) => void attachReceipt(e.target.files?.[0])} />
+                </label>
+                {receipt && (
+                  <div className="space-y-1">
+                    <p className="text-xs text-emerald-800">Comprovante anexado: {receipt.fileName}</p>
+                    {receipt.mime !== 'application/pdf' && (
+                      <img src={receipt.dataUrl} alt="Comprovante anexado" className="max-h-40 mx-auto rounded-xl border border-emerald-200" />
+                    )}
+                  </div>
+                )}
+                {receiptError && <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{receiptError}</p>}
+                <p className="text-[11px] text-emerald-800">Você pode enviar o pedido e anexar o comprovante depois. A loja confere antes de aprovar.</p>
+              </div>
+            )}
             <div className="flex justify-between text-base font-bold"><span>Total</span><span>{money(cartTotal)}</span></div>
           </div>
           <div className="space-y-2">
@@ -199,7 +358,7 @@ export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
             className="w-full bg-[#8a4b2a] hover:bg-[#74401f] disabled:opacity-60 text-white font-bold rounded-2xl py-3.5 text-sm">
             {sending ? 'Enviando…' : 'ENVIAR PEDIDO'}
           </button>
-          <p className="text-[11px] text-stone-400 text-center">Pagamento presencial na loja, na retirada. Sem pagamento online.</p>
+          <p className="text-[11px] text-stone-400 text-center">{paymentOption === 'PIX' ? 'Pix conferido pela loja antes da aprovação.' : 'Pagamento presencial na loja, na retirada.'}</p>
         </>
       )}
     </div>
@@ -214,7 +373,7 @@ export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
             : <BrandMark className="h-12 w-12 shrink-0" />}
           <div className="flex-1 min-w-0">
             <h1 className="font-serif font-bold text-xl sm:text-2xl truncate">{data.store.name}</h1>
-            <p className="text-xs text-stone-500">Catálogo digital · peça e retire na loja · pagamento presencial</p>
+            <p className="text-xs text-stone-500">Catálogo digital · peça e retire na loja · Pix ou pagamento presencial</p>
           </div>
           <button onClick={() => setCartOpen(true)} className="relative bg-[#8a4b2a] text-white rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 lg:hidden">
             <ShoppingBag className="w-4 h-4" /> Pedido

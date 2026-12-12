@@ -316,6 +316,12 @@ export interface Sale {
   /** Pedido do Catálogo Digital que originou esta venda (retirada paga). */
   catalogOrderId?: string;
   catalogOrderNumber?: string;
+  /** Origem da venda para o fechamento por origem. Ausente = PDV. */
+  origin?: 'PDV' | 'CATALOGO_DIGITAL';
+  pickupLocationId?: string;
+  pickupLocationName?: string;
+  /** Pix aprovado com caixa fechado fica pendente até conciliar num caixa aberto. */
+  reconciliationStatus?: 'CONCILIADA' | 'PENDENTE_CONCILIACAO';
   commissionPercentage?: number;
   commissionAmount?: number;
   storeId?: string;
@@ -389,6 +395,19 @@ export interface CashClosing {
   totalSangrias: number; // Sangrias
   totalExpenses: number; // Despesas
   totalSales: number;
+  /** Resumo por origem (PDV x Catálogo Digital) — fechamentos novos. */
+  totalPdvSales?: number;
+  totalCatalogSales?: number;
+  pdvCashSales?: number;
+  pdvPixSales?: number;
+  pdvCardSales?: number;
+  catalogPixSales?: number;
+  catalogCashSales?: number;
+  catalogCardSales?: number;
+  catalogOtherSales?: number;
+  catalogOrdersCount?: number;
+  catalogPaidCount?: number;
+  catalogPendingCount?: number;
   expectedDrawerCash: number; // Saldo em dinheiro esperado no gaveteiro
   reportedDrawerCash: number; // Valor contado informado
   difference: number; // reported - expected
@@ -426,7 +445,7 @@ export interface StoreSettings {
 }
 
 // ---------------------------------------------------------------------------
-// Catálogo Digital — pedidos para retirada na loja (pagamento presencial)
+// Catálogo Digital — pedidos para retirada (Pix com comprovante ou presencial)
 // ---------------------------------------------------------------------------
 export type CatalogOrderStatus =
   | 'AGUARDANDO_CONFIRMACAO'
@@ -467,6 +486,42 @@ export interface CatalogOrderItem {
   total: number;
 }
 
+export type CatalogPaymentOption = 'PIX' | 'PRESENCIAL';
+
+export type CatalogFinancialStatus =
+  | 'AGUARDANDO_PAGAMENTO'
+  | 'COMPROVANTE_ENVIADO'
+  | 'PAGAMENTO_EM_ANALISE'
+  | 'PAGAMENTO_APROVADO'
+  | 'PAGAMENTO_RECUSADO'
+  | 'REEMBOLSO';
+
+export const CATALOG_FINANCIAL_STATUS_LABELS: Record<CatalogFinancialStatus, string> = {
+  AGUARDANDO_PAGAMENTO: 'Aguardando pagamento',
+  COMPROVANTE_ENVIADO: 'Comprovante enviado',
+  PAGAMENTO_EM_ANALISE: 'Pagamento em análise',
+  PAGAMENTO_APROVADO: 'Pagamento aprovado',
+  PAGAMENTO_RECUSADO: 'Pagamento recusado',
+  REEMBOLSO: 'Reembolso',
+};
+
+export interface CatalogPixConfig {
+  key: string;
+  beneficiary: string;
+  bank?: string;
+  city?: string;
+}
+
+export interface CatalogPaymentReceipt {
+  id: string;
+  fileName: string;
+  mime: 'image/jpeg' | 'image/png' | 'application/pdf';
+  size: number;
+  /** Arquivo embutido (imagem comprimida). Só sai para usuários da loja. */
+  dataUrl: string;
+  uploadedAt: string;
+}
+
 export interface CatalogOrder {
   id: string;
   number: string; // ex.: PED-0001
@@ -480,8 +535,25 @@ export interface CatalogOrder {
   items: CatalogOrderItem[];
   total: number;
   status: CatalogOrderStatus;
+  /** Compatibilidade: PAGO somente após aprovação Pix ou pagamento presencial. */
   paymentStatus: 'PENDENTE' | 'PAGO';
+  paymentOption?: CatalogPaymentOption;
+  financialStatus?: CatalogFinancialStatus;
   paymentMethod?: PaymentMethod;
+  receipt?: CatalogPaymentReceipt;
+  /** Hash do token do próprio pedido (anexar comprovante depois). */
+  accessTokenHash?: string;
+  paymentReview?: {
+    action: 'APROVADO' | 'RECUSADO' | 'EM_ANALISE' | 'REEMBOLSO';
+    by: string;
+    byId?: string;
+    at: string;
+    amount?: number;
+    method?: PaymentMethod;
+    transactionId?: string;
+    reason?: string;
+  };
+  financialHistory?: { status: CatalogFinancialStatus; at: string; by?: string; reason?: string }[];
   saleId?: string;
   saleNumber?: number;
   clientOrderKey?: string;
@@ -495,6 +567,8 @@ export interface CatalogConfig {
   /** Token opaco do link público (só dentro da loja; nunca exposto na API pública). */
   token: string;
   pickupLocations: PickupLocation[];
+  /** Pix da empresa cadastrado pelo administrador. Sem ele, Pix indisponível. */
+  pix?: CatalogPixConfig;
   orders: CatalogOrder[];
   nextOrderNumber: number;
 }

@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Store, Link2, Copy, MessageCircle, RefreshCw, Eye, Power, Plus, Trash2,
-  Search, Phone, MapPin, PackageCheck, Wallet,
+  Search, Phone, MapPin, PackageCheck, Wallet, QrCode, FileCheck2, Check, Ban, Eye as EyeIcon,
 } from 'lucide-react';
 import { db } from '../services/db';
 import { useAuth } from '../context/AuthContext';
 import {
-  CATALOG_ORDER_STATUS_LABELS, CatalogOrder, CatalogOrderStatus, PickupLocation,
+  CATALOG_FINANCIAL_STATUS_LABELS, CATALOG_ORDER_STATUS_LABELS, CatalogOrder,
+  CatalogOrderStatus, PickupLocation,
 } from '../types';
 
 const money = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -38,9 +39,26 @@ export const Catalog: React.FC = () => {
   const [payOrder, setPayOrder] = useState<CatalogOrder | null>(null);
   const [payMethod, setPayMethod] = useState<'DINHEIRO' | 'PIX' | 'DEBITO' | 'CREDITO'>('PIX');
   const [received, setReceived] = useState('');
+  const [pixForm, setPixForm] = useState({
+    key: catalog.pix?.key || '', beneficiary: catalog.pix?.beneficiary || '',
+    bank: catalog.pix?.bank || '', city: catalog.pix?.city || '',
+  });
+  const [receiptOrder, setReceiptOrder] = useState<CatalogOrder | null>(null);
+  const [transactionId, setTransactionId] = useState('');
+  const [rejectReason, setRejectReason] = useState('');
 
   useEffect(() => {
-    void db.refreshFromServer().then((ok) => { if (ok) { setLocations(db.getCatalog().pickupLocations); refresh(); } });
+    void db.refreshFromServer().then((ok) => {
+      if (ok) {
+        const fresh = db.getCatalog();
+        setLocations(fresh.pickupLocations);
+        setPixForm({
+          key: fresh.pix?.key || '', beneficiary: fresh.pix?.beneficiary || '',
+          bank: fresh.pix?.bank || '', city: fresh.pix?.city || '',
+        });
+        refresh();
+      }
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -49,6 +67,8 @@ export const Catalog: React.FC = () => {
   const canShare = hasPermission('catalog.share');
   const canUpdate = hasPermission('catalog.updateStatus');
   const canSell = hasPermission('pdv.sell');
+  const canApprove = hasPermission('catalog.approvePayment');
+  const pendingReconciliation = db.getPendingReconciliationSales();
   const activeRegister = db.getActiveCashRegister();
 
   const orders = useMemo(() => catalog.orders.filter((o) =>
@@ -68,7 +88,7 @@ export const Catalog: React.FC = () => {
     catch { setMessage('Não consegui copiar automaticamente; selecione o link e copie.'); }
   };
   const shareWhatsApp = () => {
-    const text = encodeURIComponent(`Olá! Veja nosso catálogo, monte seu pedido e retire na loja (pagamento presencial): ${link}`);
+    const text = encodeURIComponent(`Olá! Veja nosso catálogo, monte seu pedido e retire na loja (Pix ou pagamento presencial): ${link}`);
     window.open(`https://wa.me/?text=${text}`, '_blank');
   };
 
@@ -99,7 +119,7 @@ export const Catalog: React.FC = () => {
             <Store className="w-6 h-6 text-[#8a4b2a]" /> Catálogo Digital
           </h1>
           <p className="text-sm text-stone-500 mt-1">
-            Compartilhe o link, receba pedidos e organize a retirada na loja. Pagamento presencial, sem gateway.
+            Compartilhe o link, receba pedidos e organize a retirada na loja. Pix com comprovante conferido ou pagamento presencial.
           </p>
         </div>
         <button onClick={() => void db.refreshFromServer().then((ok) => { setMessage(ok ? 'Pedidos atualizados.' : 'Sem conexão com o servidor agora.'); refresh(); })}
@@ -208,6 +228,66 @@ export const Catalog: React.FC = () => {
       </section>
 
       <section className="bg-white rounded-3xl border border-stone-200 shadow-xs p-5 space-y-4">
+        <div>
+          <h2 className="font-serif font-bold text-lg flex items-center gap-2">
+            <QrCode className="w-5 h-5 text-emerald-700" /> Pix da loja
+          </h2>
+          <p className="text-xs text-stone-500">
+            {catalog.pix
+              ? 'Pix ativo no catálogo: o cliente vê a chave, o QR Code com o valor do pedido e pode anexar o comprovante.'
+              : 'Sem Pix cadastrado, o cliente só paga presencialmente na loja. Nenhuma chave é exibida sem cadastro.'}
+          </p>
+        </div>
+        <div className="grid sm:grid-cols-2 gap-2.5">
+          <input disabled={!canConfigure} value={pixForm.key} onChange={(e) => setPixForm({ ...pixForm, key: e.target.value })}
+            placeholder="Chave Pix da empresa *" className="border border-stone-200 rounded-xl px-3 py-2.5 text-sm disabled:bg-stone-50" />
+          <input disabled={!canConfigure} value={pixForm.beneficiary} onChange={(e) => setPixForm({ ...pixForm, beneficiary: e.target.value })}
+            placeholder="Nome do beneficiário *" className="border border-stone-200 rounded-xl px-3 py-2.5 text-sm disabled:bg-stone-50" />
+          <input disabled={!canConfigure} value={pixForm.bank} onChange={(e) => setPixForm({ ...pixForm, bank: e.target.value })}
+            placeholder="Banco (opcional)" className="border border-stone-200 rounded-xl px-3 py-2.5 text-sm disabled:bg-stone-50" />
+          <input disabled={!canConfigure} value={pixForm.city} onChange={(e) => setPixForm({ ...pixForm, city: e.target.value })}
+            placeholder="Cidade do beneficiário (QR Code)" className="border border-stone-200 rounded-xl px-3 py-2.5 text-sm disabled:bg-stone-50" />
+        </div>
+        {canConfigure ? (
+          <div className="flex flex-wrap gap-2">
+            <button onClick={() => act(db.saveCatalogPixConfig(pixForm), 'Pix da loja salvo e ativo no catálogo.')}
+              className="bg-emerald-700 text-white rounded-xl px-4 py-2.5 text-xs font-bold">Salvar Pix da loja</button>
+            {catalog.pix && (
+              <button onClick={() => { if (window.confirm('Remover o Pix do catálogo? O cliente volta a pagar só na loja.')) { act(db.saveCatalogPixConfig(null), 'Pix removido do catálogo.'); setPixForm({ key: '', beneficiary: '', bank: '', city: '' }); } }}
+                className="bg-white border border-rose-200 text-rose-700 rounded-xl px-4 py-2.5 text-xs font-bold">Remover Pix</button>
+            )}
+          </div>
+        ) : (
+          <p className="text-xs text-stone-400">Configurar o Pix da loja é do administrador.</p>
+        )}
+        <p className="text-xs text-stone-500">
+          Comprovante enviado não é pagamento confirmado: a venda só entra no financeiro e no fechamento após a aprovação.
+        </p>
+      </section>
+
+      {pendingReconciliation.length > 0 && (
+        <section className="bg-amber-50 rounded-3xl border border-amber-200 p-5 space-y-3">
+          <h2 className="font-serif font-bold text-lg text-amber-900">Pix aguardando conciliação</h2>
+          <p className="text-xs text-amber-800">
+            Vendas Pix aprovadas com o caixa fechado. Concilie num caixa aberto para entrarem no fechamento, sem duplicar.
+          </p>
+          {pendingReconciliation.map((sale) => (
+            <div key={sale.id} className="flex flex-wrap items-center gap-3 bg-white border border-amber-200 rounded-2xl p-3 text-sm">
+              <span className="flex-1">
+                <strong>{sale.catalogOrderNumber || `Venda #${sale.saleNumber}`}</strong>
+                {' '}· {sale.customerName || 'Cliente'} · {money(sale.total)} · Pix
+              </span>
+              <button disabled={!canApprove || !activeRegister}
+                onClick={() => act(db.conciliateCatalogSale(sale.id), `Venda do pedido ${sale.catalogOrderNumber || ''} conciliada no caixa aberto.`)}
+                className="bg-amber-700 text-white rounded-xl px-4 py-2 text-xs font-bold disabled:opacity-40">
+                {activeRegister ? 'Conciliar no caixa aberto' : 'Abra o caixa para conciliar'}
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
+
+      <section className="bg-white rounded-3xl border border-stone-200 shadow-xs p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="font-serif font-bold text-lg">Pedidos recebidos</h2>
           <span className="text-xs text-stone-500">{catalog.orders.length} pedido(s) no histórico</span>
@@ -244,7 +324,7 @@ export const Catalog: React.FC = () => {
                     {CATALOG_ORDER_STATUS_LABELS[order.status]}
                   </span>
                   <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full border ${order.paymentStatus === 'PAGO' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200'}`}>
-                    Pagamento {order.paymentStatus === 'PAGO' ? 'pago' : 'pendente'}
+                    {(order.paymentOption || 'PRESENCIAL') === 'PIX' ? 'Pix' : 'Pagamento na loja'} · {CATALOG_FINANCIAL_STATUS_LABELS[order.financialStatus || (order.paymentStatus === 'PAGO' ? 'PAGAMENTO_APROVADO' : 'AGUARDANDO_PAGAMENTO')]}
                   </span>
                   <span className="text-xs text-stone-400 ml-auto">
                     {new Date(order.createdAt).toLocaleString('pt-BR')}
@@ -258,7 +338,14 @@ export const Catalog: React.FC = () => {
                       <span>Retirada: {order.pickupLocationName}{order.pickupAddress ? ` — ${order.pickupAddress}` : ''}
                       {order.pickupReference ? ` (ref.: ${order.pickupReference})` : ''}</span></p>
                     {order.notes && <p className="text-stone-500">Obs.: {order.notes}</p>}
-                    {order.saleNumber && <p className="text-stone-500">Venda registrada: #{order.saleNumber}</p>}
+                    {order.saleNumber && <p className="text-stone-500">Venda registrada: #{order.saleNumber} (origem Catálogo Digital)</p>}
+                    {order.paymentReview && (
+                      <p className="text-stone-500">
+                        Conferência: {order.paymentReview.by} · {new Date(order.paymentReview.at).toLocaleString('pt-BR')}
+                        {order.paymentReview.transactionId ? ` · transação ${order.paymentReview.transactionId}` : ''}
+                        {order.paymentReview.reason ? ` · ${order.paymentReview.reason}` : ''}
+                      </p>
+                    )}
                   </div>
                   <div className="bg-[#fffaf3] border border-[#e7d8c6] rounded-xl p-3 space-y-1">
                     {order.items.map((i, idx) => (
@@ -284,10 +371,45 @@ export const Catalog: React.FC = () => {
                         {CATALOG_ORDER_STATUS_LABELS[next]}
                       </button>
                     ))}
-                    {canSell && (
+                    {order.receipt && (
+                      <button onClick={() => { setReceiptOrder(order); setTransactionId(''); setRejectReason(''); }}
+                        className="flex items-center gap-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-2 text-xs font-bold">
+                        <FileCheck2 className="w-3.5 h-3.5" /> Ver comprovante Pix
+                      </button>
+                    )}
+                    {canApprove && order.financialStatus === 'PAGAMENTO_APROVADO' && order.status !== 'RETIRADO' && (
+                      <button onClick={() => {
+                          const reason = window.prompt(`Motivo do reembolso do pedido ${order.number}:`) || '';
+                          if (window.confirm('Registrar reembolso? A venda ligada é cancelada e o estoque volta.')) {
+                            act(db.refundCatalogPixPayment(order.id, reason), `Reembolso do pedido ${order.number} registrado.`);
+                          }
+                        }}
+                        className="flex items-center gap-1.5 bg-white border border-rose-200 text-rose-700 rounded-xl px-3.5 py-2 text-xs font-bold">
+                        <Ban className="w-3.5 h-3.5" /> Reembolso
+                      </button>
+                    )}
+                    {canApprove && (order.paymentOption || 'PRESENCIAL') === 'PIX' && order.paymentStatus !== 'PAGO' && (
+                      <>
+                        <button onClick={() => act(db.markCatalogPaymentAnalysis(order.id), `Pedido ${order.number} em análise.`)}
+                          className="flex items-center gap-1.5 bg-white border border-stone-200 text-stone-700 rounded-xl px-3.5 py-2 text-xs font-bold">
+                          <EyeIcon className="w-3.5 h-3.5" /> Em análise
+                        </button>
+                        <button onClick={() => {
+                            const result = db.approveCatalogPixPayment(order.id);
+                            act(result, result.pendingReconciliation
+                              ? `Pix do pedido ${order.number} aprovado. Caixa fechado: venda pendente de conciliação.`
+                              : `Pix do pedido ${order.number} aprovado e lançado no caixa.`);
+                          }}
+                          className="flex items-center gap-1.5 bg-emerald-600 text-white rounded-xl px-4 py-2 text-xs font-bold">
+                          <Check className="w-3.5 h-3.5" /> Aprovar Pix
+                        </button>
+                      </>
+                    )}
+                    {canSell && ((order.paymentOption || 'PRESENCIAL') !== 'PIX' || order.paymentStatus === 'PAGO') && (
                       <button onClick={() => { setPayOrder(order); setReceived(String(order.total).replace('.', ',')); }}
                         className="flex items-center gap-1.5 bg-emerald-600 text-white rounded-xl px-4 py-2 text-xs font-bold">
-                        <Wallet className="w-3.5 h-3.5" /> Registrar pagamento e finalizar retirada
+                        <Wallet className="w-3.5 h-3.5" />
+                        {order.paymentStatus === 'PAGO' ? 'Finalizar retirada' : 'Registrar pagamento e finalizar retirada'}
                       </button>
                     )}
                     <a href={`https://wa.me/55${order.customerPhone.replace(/\D/g, '')}?text=${encodeURIComponent(`Olá, ${order.customerName}! Sobre o seu pedido ${order.number} para retirada em ${order.pickupLocationName}: `)}`}
@@ -302,6 +424,71 @@ export const Catalog: React.FC = () => {
           </div>
         )}
       </section>
+
+
+      {receiptOrder?.receipt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-stone-900/50" onClick={() => setReceiptOrder(null)} />
+          <div className="relative bg-white rounded-3xl shadow-xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-6 space-y-4">
+            <h3 className="font-serif font-bold text-lg flex items-center gap-2">
+              <FileCheck2 className="w-5 h-5 text-emerald-700" /> Comprovante Pix — {receiptOrder.number}
+            </h3>
+            <p className="text-sm text-stone-600">
+              {receiptOrder.customerName} · valor do pedido <strong>{money(receiptOrder.total)}</strong>.
+              Confira o valor recebido e a identificação da transação antes de aprovar.
+              Comprovante enviado não confirma o pagamento.
+            </p>
+            {receiptOrder.receipt.mime === 'application/pdf' ? (
+              <a href={receiptOrder.receipt.dataUrl} target="_blank" rel="noreferrer"
+                className="block text-center bg-stone-900 text-white font-bold rounded-2xl py-3 text-sm">
+                Abrir comprovante em PDF
+              </a>
+            ) : (
+              <img src={receiptOrder.receipt.dataUrl} alt="Comprovante Pix"
+                className="w-full max-h-[50vh] object-contain rounded-2xl border border-stone-200 bg-stone-50" />
+            )}
+            <p className="text-xs text-stone-400">
+              {receiptOrder.receipt.fileName} · enviado em {new Date(receiptOrder.receipt.uploadedAt).toLocaleString('pt-BR')}
+            </p>
+            {canApprove && receiptOrder.paymentStatus !== 'PAGO' && (
+              <div className="space-y-2">
+                <input value={transactionId} onChange={(e) => setTransactionId(e.target.value)}
+                  placeholder="Identificação da transação (opcional)"
+                  className="w-full border border-stone-200 rounded-xl px-3 py-2.5 text-sm" />
+                <input value={rejectReason} onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder="Motivo da recusa (para recusar)"
+                  className="w-full border border-stone-200 rounded-xl px-3 py-2.5 text-sm" />
+                <div className="flex flex-wrap gap-2">
+                  <button onClick={() => {
+                      const result = db.approveCatalogPixPayment(receiptOrder.id, transactionId);
+                      if (result.success) setReceiptOrder(null);
+                      act(result, result.pendingReconciliation
+                        ? `Pix do pedido ${receiptOrder.number} aprovado, pendente de conciliação.`
+                        : `Pix do pedido ${receiptOrder.number} aprovado e lançado no caixa.`);
+                    }}
+                    className="flex-1 flex items-center justify-center gap-1.5 bg-emerald-600 text-white rounded-xl py-3 text-sm font-bold">
+                    <Check className="w-4 h-4" /> Aprovar pagamento
+                  </button>
+                  <button onClick={() => {
+                      const result = db.rejectCatalogPixPayment(receiptOrder.id, rejectReason);
+                      if (result.success) setReceiptOrder(null);
+                      act(result, `Comprovante do pedido ${receiptOrder.number} recusado.`);
+                    }}
+                    className="flex-1 flex items-center justify-center gap-1.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl py-3 text-sm font-bold">
+                    <Ban className="w-4 h-4" /> Recusar
+                  </button>
+                  <button onClick={() => act(db.markCatalogPaymentAnalysis(receiptOrder.id), `Pedido ${receiptOrder.number} em análise.`)}
+                    className="flex-1 bg-white border border-stone-200 text-stone-700 rounded-xl py-3 text-sm font-bold">
+                    Em análise
+                  </button>
+                </div>
+              </div>
+            )}
+            <button onClick={() => setReceiptOrder(null)}
+              className="w-full border border-stone-200 rounded-xl py-3 text-sm font-bold text-stone-700">Fechar</button>
+          </div>
+        </div>
+      )}
 
       {payOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">

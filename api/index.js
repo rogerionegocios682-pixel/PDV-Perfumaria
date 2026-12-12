@@ -970,7 +970,7 @@ const PERMISSION_KEYS = [
   'stock.view','stock.create','stock.edit','stock.delete','stock.entry','stock.exit','stock.adjust','stock.inventory','stock.lowAlerts',
   'promo.view','promo.create','promo.edit','promo.delete','promo.toggle','promo.period','promo.discounts',
   'reports.own','reports.others','reports.general','reports.financial','reports.stock','reports.export','reports.print',
-  'catalog.view','catalog.share','catalog.orders','catalog.updateStatus','catalog.configure',
+  'catalog.view','catalog.share','catalog.orders','catalog.updateStatus','catalog.approvePayment','catalog.configure',
   'admin.usersCreate','admin.usersEdit','admin.usersBlock','admin.changeRole','admin.managePermissions','admin.companySettings','admin.fiscalSettings','admin.auditLogs',
 ];
 const CRITICAL_PERMISSIONS = new Set([
@@ -1001,7 +1001,7 @@ function roleDefaultPermissions(role) {
   }
   const seller = ['pdv.access','pdv.sell','pdv.discount','pdv.history','pdv.printReceipt','reports.own','catalog.view','catalog.share','catalog.orders'];
   if (role === 'CASHIER') {
-    return new Set([...seller, 'cash.open','cash.close','cash.movements','cash.viewClosing','cash.reprintClosing','pdv.printSalesReport','catalog.updateStatus']);
+    return new Set([...seller, 'cash.open','cash.close','cash.movements','cash.viewClosing','cash.reprintClosing','pdv.printSalesReport','catalog.updateStatus','catalog.approvePayment']);
   }
   return new Set(seller);
 }
@@ -1095,6 +1095,18 @@ function diffCollection(oldList, newList) {
 // Integridade do Catálogo Digital — vale para TODOS, inclusive o dono da
 // loja: pedido não é retirado sem pagamento, pagamento exige venda ligada,
 // o mesmo pedido nunca gera duas vendas e o núcleo do pedido não muda.
+const FINANCIAL_FLOW = {
+  AGUARDANDO_PAGAMENTO: ['COMPROVANTE_ENVIADO','PAGAMENTO_EM_ANALISE','PAGAMENTO_APROVADO','PAGAMENTO_RECUSADO'],
+  COMPROVANTE_ENVIADO: ['PAGAMENTO_EM_ANALISE','PAGAMENTO_APROVADO','PAGAMENTO_RECUSADO','COMPROVANTE_ENVIADO'],
+  PAGAMENTO_EM_ANALISE: ['COMPROVANTE_ENVIADO','PAGAMENTO_APROVADO','PAGAMENTO_RECUSADO'],
+  PAGAMENTO_RECUSADO: ['COMPROVANTE_ENVIADO','PAGAMENTO_EM_ANALISE','PAGAMENTO_APROVADO'],
+  PAGAMENTO_APROVADO: ['REEMBOLSO'],
+  REEMBOLSO: [],
+};
+function financialOf(order) {
+  if (order?.financialStatus) return order.financialStatus;
+  return order?.paymentStatus === 'PAGO' ? 'PAGAMENTO_APROVADO' : 'AGUARDANDO_PAGAMENTO';
+}
 function validateCatalogIntegrity(oldData, newData) {
   const oldOrders = Array.isArray(oldData.catalog?.orders) ? oldData.catalog.orders : [];
   const newOrders = Array.isArray(newData.catalog?.orders) ? newData.catalog.orders : [];
@@ -1106,26 +1118,55 @@ function validateCatalogIntegrity(oldData, newData) {
     PRONTO_RETIRADA: ['RETIRADO','CANCELADO'],
     RETIRADO: [], CANCELADO: [],
   };
-  const CORE = ['number','customerName','customerPhone','pickupLocationId','items','total','createdAt'];
+  const CORE = ['number','customerName','customerPhone','pickupLocationId','items','total','createdAt','paymentOption','accessTokenHash'];
+  const newSales = Array.isArray(newData.sales) ? newData.sales : [];
   for (const { before, after } of ordersDiff.changed) {
     for (const field of CORE) {
       if (stable(before[field]) !== stable(after[field])) {
         return 'Os dados de um pedido do catálogo não podem ser alterados.';
       }
     }
+    // Comprovante só nasce/troca pelo endpoint público do próprio pedido.
+    if (stable(before.receipt || null) !== stable(after.receipt || null)) {
+      return 'O comprovante do pedido não pode ser alterado pelo painel.';
+    }
     if (before.status !== after.status && !(STATUS_FLOW[before.status] || []).includes(after.status)) {
       return 'Transição de status do pedido não permitida.';
     }
+    if (after.status === 'CANCELADO' && before.paymentStatus === 'PAGO'
+      && financialOf(after) !== 'REEMBOLSO') {
+      return 'Pedido pago só é cancelado com reembolso registrado.';
+    }
     if (after.status === 'RETIRADO' && after.paymentStatus !== 'PAGO') {
-      return 'Pedido só pode ser retirado depois do pagamento presencial registrado.';
+      return 'Pedido só pode ser retirado depois do pagamento registrado.';
+    }
+    const finBefore = financialOf(before);
+    const finAfter = financialOf(after);
+    if (finBefore !== finAfter && !(FINANCIAL_FLOW[finBefore] || []).includes(finAfter)) {
+      return 'Transição de status financeiro do pedido não permitida.';
     }
     if (before.paymentStatus !== after.paymentStatus) {
       if (after.paymentStatus !== 'PAGO' || before.paymentStatus === 'PAGO') {
         return 'Status de pagamento do pedido não pode voltar atrás.';
       }
-      const linkedSale = (Array.isArray(newData.sales) ? newData.sales : [])
+      const linkedSale = newSales
         .find((x) => x && x.id === after.saleId && x.catalogOrderId === after.id && x.status === 'CONCLUIDA');
-      if (!linkedSale) return 'Pagamento do pedido exige a venda registrada no PDV.';
+      if (!linkedSale) return 'Pagamento do pedido exige a venda registrada no financeiro.';
+    }
+    if (finAfter === 'PAGAMENTO_APROVADO' && finBefore !== 'PAGAMENTO_APROVADO') {
+      if (after.paymentStatus !== 'PAGO') return 'Pagamento aprovado exige o pedido como pago.';
+      const linkedSale = newSales
+        .find((x) => x && x.id === after.saleId && x.catalogOrderId === after.id && x.status === 'CONCLUIDA');
+      if (!linkedSale) return 'Aprovação do pagamento exige a venda registrada uma única vez.';
+      if ((after.paymentOption || 'PRESENCIAL') === 'PIX'
+        && !(linkedSale.payments || []).some((pay) => pay.method === 'PIX')) {
+        return 'Venda de pedido Pix aprovado deve ser registrada como PIX.';
+      }
+    }
+    if (finAfter === 'REEMBOLSO' && finBefore !== 'REEMBOLSO') {
+      const stillActive = newSales
+        .some((x) => x && x.catalogOrderId === after.id && x.status === 'CONCLUIDA');
+      if (stillActive) return 'Reembolso exige o cancelamento da venda ligada ao pedido.';
     }
   }
   const salesDiff = diffCollection(oldData.sales, newData.sales);
@@ -1140,7 +1181,7 @@ function validateCatalogIntegrity(oldData, newData) {
     }
     if (seenOrderIds.has(sale.catalogOrderId)
       || oldSales.some((x) => x && x.catalogOrderId === sale.catalogOrderId && x.status === 'CONCLUIDA')) {
-      return 'Este pedido do catálogo já foi pago e retirado; venda duplicada bloqueada.';
+      return 'Este pedido do catálogo já foi pago; venda duplicada bloqueada.';
     }
     seenOrderIds.add(sale.catalogOrderId);
   }
@@ -1246,9 +1287,24 @@ function validateStatePermissions(loja, payload, newData) {
   }
   for (const { before, after } of salesDiff.changed) {
     if (before.status !== 'CANCELADA' && after.status === 'CANCELADA') {
-      if (!can('pdv.cancelSale')) return deny('cancelar vendas');
+      if (!can('pdv.cancelSale') && !can('catalog.approvePayment')) return deny('cancelar vendas');
     } else if (actor.role !== 'ADMIN') {
-      return deny('alterar vendas já registradas');
+      // Conciliação de Pix do catálogo aprovado com caixa fechado: só muda
+      // o caixa de destino e o status de conciliação, nada mais.
+      const stripConciliation = (sale) => {
+        const copy = { ...sale };
+        delete copy.cashRegisterId;
+        delete copy.reconciliationStatus;
+        return copy;
+      };
+      const isConciliation = !!before.catalogOrderId
+        && before.reconciliationStatus === 'PENDENTE_CONCILIACAO'
+        && after.reconciliationStatus === 'CONCILIADA'
+        && !!after.cashRegisterId
+        && stable(stripConciliation(before)) === stable(stripConciliation(after));
+      if (!isConciliation || !can('catalog.approvePayment')) {
+        return deny('alterar vendas já registradas');
+      }
     }
   }
   if (salesDiff.removed.length && actor.role !== 'ADMIN') return deny('excluir vendas');
@@ -1333,9 +1389,9 @@ function validateStatePermissions(loja, payload, newData) {
   // e pedido novo só nasce pelo endpoint público. ---
   const oldCatalog = oldData.catalog && typeof oldData.catalog === 'object' ? oldData.catalog : {};
   const newCatalog = newData.catalog && typeof newData.catalog === 'object' ? newData.catalog : {};
-  const configOf = (c) => stable({ enabled: !!c.enabled, token: c.token || '', pickupLocations: c.pickupLocations || [] });
+  const configOf = (c) => stable({ enabled: !!c.enabled, token: c.token || '', pickupLocations: c.pickupLocations || [], pix: c.pix || null });
   if (configOf(oldCatalog) !== configOf(newCatalog) && !can('catalog.configure')) {
-    return deny('configurar o Catálogo Digital, o link ou os locais de retirada');
+    return deny('configurar o Catálogo Digital, o link, os locais de retirada ou o Pix da loja');
   }
   const ordersDiff = diffCollection(oldCatalog.orders, newCatalog.orders);
   if (ordersDiff.added.length && actor.role !== 'ADMIN') {
@@ -1344,7 +1400,7 @@ function validateStatePermissions(loja, payload, newData) {
   if (ordersDiff.removed.length && actor.role !== 'ADMIN') {
     return deny('excluir pedidos do catálogo');
   }
-  const ORDER_CORE = ['number','customerName','customerPhone','pickupLocationId','items','total','createdAt'];
+  const ORDER_CORE = ['number','customerName','customerPhone','pickupLocationId','items','total','createdAt','paymentOption','accessTokenHash','receipt'];
   const STATUS_FLOW = {
     AGUARDANDO_CONFIRMACAO: ['CONFIRMADO','EM_SEPARACAO','PRONTO_RETIRADA','RETIRADO','CANCELADO'],
     CONFIRMADO: ['EM_SEPARACAO','PRONTO_RETIRADA','RETIRADO','CANCELADO'],
@@ -1354,8 +1410,8 @@ function validateStatePermissions(loja, payload, newData) {
   };
   for (const { before, after } of ordersDiff.changed) {
     for (const field of ORDER_CORE) {
-      if (stable(before[field]) !== stable(after[field]) && actor.role !== 'ADMIN') {
-        return deny('alterar os dados de um pedido do catálogo');
+      if (stable(before[field] || null) !== stable(after[field] || null)) {
+        return deny('alterar os dados ou o comprovante de um pedido do catálogo');
       }
     }
     if (before.status !== after.status) {
@@ -1366,17 +1422,25 @@ function validateStatePermissions(loja, payload, newData) {
         return 'Transição de status do pedido não permitida.';
       }
       if (after.status === 'RETIRADO' && after.paymentStatus !== 'PAGO') {
-        return 'Pedido só pode ser retirado depois do pagamento presencial registrado.';
+        return 'Pedido só pode ser retirado depois do pagamento registrado.';
       }
     }
-    if (before.paymentStatus !== after.paymentStatus) {
-      if (after.paymentStatus !== 'PAGO' || before.paymentStatus === 'PAGO') {
-        return 'Status de pagamento do pedido não pode voltar atrás.';
+    const finBefore = financialOf(before);
+    const finAfter = financialOf(after);
+    if (finBefore !== finAfter || before.paymentStatus !== after.paymentStatus) {
+      // Aprovar/recusar/analisar/reembolsar Pix é de quem tem a permissão;
+      // pagamento presencial na retirada é de quem vende no PDV.
+      const isPixReview = (after.paymentOption || 'PRESENCIAL') === 'PIX'
+        || ['COMPROVANTE_ENVIADO','PAGAMENTO_EM_ANALISE','PAGAMENTO_RECUSADO','REEMBOLSO'].includes(finAfter);
+      if (isPixReview && !can('catalog.approvePayment')) {
+        return deny('conferir, aprovar ou recusar pagamento Pix do catálogo');
       }
-      if (!can('pdv.sell')) return deny('registrar pagamento de pedidos do catálogo');
-      const linkedSale = (Array.isArray(newData.sales) ? newData.sales : [])
-        .find((x) => x && x.id === after.saleId && x.catalogOrderId === after.id && x.status === 'CONCLUIDA');
-      if (!linkedSale) return 'Pagamento do pedido exige a venda registrada no PDV.';
+      if (!isPixReview && !can('pdv.sell')) return deny('registrar pagamento de pedidos do catálogo');
+      if (finAfter === 'PAGAMENTO_APROVADO' || after.paymentStatus === 'PAGO') {
+        const linkedSale = (Array.isArray(newData.sales) ? newData.sales : [])
+          .find((x) => x && x.id === after.saleId && x.catalogOrderId === after.id && x.status === 'CONCLUIDA');
+        if (!linkedSale) return 'Pagamento do pedido exige a venda registrada no financeiro.';
+      }
     }
   }
   return null;
@@ -1512,6 +1576,88 @@ function publicCatalogProducts(loja) {
       };
     });
 }
+
+// --- Pix do catálogo: só dados cadastrados pela empresa, nunca inventados ---
+function catalogPixConfig(loja) {
+  const pix = loja.data?.catalog?.pix;
+  if (!pix || typeof pix !== 'object') return null;
+  const key = String(pix.key || '').trim().slice(0, 140);
+  const beneficiary = String(pix.beneficiary || '').trim().slice(0, 80);
+  if (!key || !beneficiary) return null;
+  return {
+    key,
+    beneficiary,
+    ...(pix.bank ? { bank: String(pix.bank).trim().slice(0, 60) } : {}),
+    ...(pix.city ? { city: String(pix.city).trim().slice(0, 40) } : {}),
+  };
+}
+function pixNormalize(value, max) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9 ]/g, '').trim().toUpperCase().slice(0, max);
+}
+function pixField(id, value) { return id + String(value.length).padStart(2, '0') + value; }
+function pixCrc16(payload) {
+  let crc = 0xffff;
+  for (let i = 0; i < payload.length; i++) {
+    crc ^= payload.charCodeAt(i) << 8;
+    for (let j = 0; j < 8; j++) {
+      crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) : (crc << 1);
+      crc &= 0xffff;
+    }
+  }
+  return crc.toString(16).toUpperCase().padStart(4, '0');
+}
+function buildPixPayload(config, amount, txid) {
+  if (!config?.key || !(amount > 0)) return '';
+  const cleanTxid = String(txid || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 25) || '***';
+  const payload =
+    pixField('00', '01') +
+    pixField('26', pixField('00', 'br.gov.bcb.pix') + pixField('01', config.key)) +
+    pixField('52', '0000') +
+    pixField('53', '986') +
+    pixField('54', Number(amount).toFixed(2)) +
+    pixField('58', 'BR') +
+    pixField('59', pixNormalize(config.beneficiary, 25) || 'LOJA') +
+    pixField('60', pixNormalize(config.city, 15) || 'BRASIL') +
+    pixField('62', pixField('05', cleanTxid)) +
+    '6304';
+  return payload + pixCrc16(payload);
+}
+// Comprovante Pix: JPG/PNG/PDF validados por tipo, tamanho e assinatura do
+// arquivo. Fica dentro do pedido da empresa, sem URL pública: só usuários
+// autorizados da loja leem (via estado autenticado) e o cliente só anexa
+// com o token do próprio pedido.
+const RECEIPT_MAX_BYTES = 1024 * 1024;
+function validateReceiptInput(raw) {
+  if (!raw || typeof raw !== 'object') return { error: 'Comprovante inválido.' };
+  const mime = String(raw.mime || '');
+  const dataUrl = String(raw.dataUrl || '');
+  const match = /^data:(image\/jpeg|image\/png|application\/pdf);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+  if (!match || match[1] !== mime) {
+    return { error: 'Comprovante deve ser imagem JPG/PNG ou PDF.' };
+  }
+  let bytes;
+  try { bytes = Buffer.from(match[2], 'base64'); } catch { return { error: 'Comprovante inválido.' }; }
+  if (!bytes.length || bytes.length > RECEIPT_MAX_BYTES) {
+    return { error: 'Comprovante muito grande. Envie imagem ou PDF de até 1 MB.' };
+  }
+  const signatureOk =
+    (mime === 'image/jpeg' && bytes[0] === 0xff && bytes[1] === 0xd8) ||
+    (mime === 'image/png' && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) ||
+    (mime === 'application/pdf' && bytes.subarray(0, 4).toString('latin1') === '%PDF');
+  if (!signatureOk) return { error: 'O arquivo enviado não é um JPG, PNG ou PDF válido.' };
+  return {
+    receipt: {
+      id: 'rec_' + crypto.randomBytes(12).toString('hex'),
+      fileName: String(raw.fileName || 'comprovante').replace(/[^\w.\- ]/g, '').slice(0, 80) || 'comprovante',
+      mime,
+      size: bytes.length,
+      dataUrl,
+      uploadedAt: new Date().toISOString(),
+    },
+  };
+}
+
 async function handlePublicCatalog(req, res, token) {
   if (rateLimited(`cat:${clientIp(req)}`, 60, 60_000)) {
     return sendJson(res, 429, { error: 'Muitas consultas seguidas. Aguarde um minuto e tente de novo.' });
@@ -1532,6 +1678,7 @@ async function handlePublicCatalog(req, res, token) {
       whatsapp: settings.whatsapp || '',
     },
     pickupLocations: catalogPickupLocations(loja),
+    pix: catalogPixConfig(loja),
     products: publicCatalogProducts(loja),
   });
 }
@@ -1561,6 +1708,20 @@ async function handlePublicCatalogOrder(req, res, token, body) {
   const locations = catalogPickupLocations(loja);
   const location = locations.find((l) => l.id === String(body?.pickupLocationId || ''));
   if (!location) return sendJson(res, 400, { error: 'Escolha uma loja de retirada válida.' });
+  const paymentOption = body?.paymentOption === 'PIX' ? 'PIX' : 'PRESENCIAL';
+  const pixConfig = catalogPixConfig(loja);
+  if (paymentOption === 'PIX' && !pixConfig) {
+    return sendJson(res, 400, { error: 'Pagamento Pix indisponível nesta loja. Escolha pagamento presencial na loja.' });
+  }
+  let receipt = null;
+  if (body?.receipt) {
+    if (paymentOption !== 'PIX') {
+      return sendJson(res, 400, { error: 'Comprovante só pode ser anexado em pedido pago via Pix.' });
+    }
+    const validated = validateReceiptInput(body.receipt);
+    if (validated.error) return sendJson(res, 400, { error: validated.error });
+    receipt = validated.receipt;
+  }
 
   const data = loja.data && typeof loja.data === 'object' ? loja.data : {};
   if (!data.catalog || typeof data.catalog !== 'object') data.catalog = { enabled: true, token, pickupLocations: [], orders: [], nextOrderNumber: 1 };
@@ -1616,6 +1777,7 @@ async function handlePublicCatalogOrder(req, res, token, body) {
       unitPrice, quantity, total: lineTotal,
     });
   }
+  const accessToken = crypto.randomBytes(24).toString('hex');
   const seq = Number(data.catalog.nextOrderNumber) > 0 ? Number(data.catalog.nextOrderNumber) : data.catalog.orders.length + 1;
   data.catalog.nextOrderNumber = seq + 1;
   const now = new Date().toISOString();
@@ -1630,6 +1792,14 @@ async function handlePublicCatalogOrder(req, res, token, body) {
     items, total,
     status: 'AGUARDANDO_CONFIRMACAO',
     paymentStatus: 'PENDENTE',
+    paymentOption,
+    financialStatus: receipt ? 'COMPROVANTE_ENVIADO' : 'AGUARDANDO_PAGAMENTO',
+    ...(receipt ? { receipt } : {}),
+    accessTokenHash: crypto.createHash('sha256').update(accessToken).digest('hex'),
+    financialHistory: [{
+      status: receipt ? 'COMPROVANTE_ENVIADO' : 'AGUARDANDO_PAGAMENTO',
+      at: now, by: 'Cliente (catálogo)',
+    }],
     ...(clientOrderKey ? { clientOrderKey } : {}),
     createdAt: now, updatedAt: now,
     statusHistory: [{ status: 'AGUARDANDO_CONFIRMACAO', at: now, by: 'Cliente (catálogo)' }],
@@ -1639,9 +1809,10 @@ async function handlePublicCatalogOrder(req, res, token, body) {
   loja.dataRevision = (loja.dataRevision || 0) + 1;
   loja.updatedAt = now;
   await persist(db);
-  sendJson(res, 201, { ok: true, order: publicOrderConfirmation(order) });
+  sendJson(res, 201, { ok: true, order: publicOrderConfirmation(order, loja, accessToken) });
 }
-function publicOrderConfirmation(order) {
+function publicOrderConfirmation(order, loja, accessToken) {
+  const pixConfig = loja && order.paymentOption === 'PIX' ? catalogPixConfig(loja) : null;
   return {
     number: order.number,
     customerName: order.customerName,
@@ -1654,8 +1825,58 @@ function publicOrderConfirmation(order) {
     total: order.total,
     status: order.status,
     paymentStatus: order.paymentStatus,
+    paymentOption: order.paymentOption || 'PRESENCIAL',
+    financialStatus: financialOf(order),
+    hasReceipt: !!order.receipt,
+    ...(accessToken ? { orderId: order.id, accessToken } : {}),
+    pix: pixConfig ? {
+      key: pixConfig.key,
+      beneficiary: pixConfig.beneficiary,
+      ...(pixConfig.bank ? { bank: pixConfig.bank } : {}),
+      payload: buildPixPayload(pixConfig, order.total, order.number),
+    } : null,
     createdAt: order.createdAt,
   };
+}
+
+// Anexar/substituir comprovante depois do envio, só com o token do próprio
+// pedido e enquanto o pagamento não foi aprovado. O cliente nunca altera
+// status financeiro além de "comprovante enviado".
+async function handlePublicCatalogReceipt(req, res, token, orderId, body) {
+  if (rateLimited(`rec:${clientIp(req)}`, 10, 10 * 60_000)) {
+    return sendJson(res, 429, { error: 'Muitos envios seguidos. Aguarde alguns minutos.' });
+  }
+  const db = await ensureDatabaseLoaded();
+  const loja = findLojaByCatalogToken(db, token);
+  if (!loja || loja.status !== 'ATIVA') {
+    return sendJson(res, 404, { error: 'Catálogo não encontrado ou desativado. Confira o link com a loja.' });
+  }
+  const orders = Array.isArray(loja.data?.catalog?.orders) ? loja.data.catalog.orders : [];
+  const order = orders.find((o) => o && o.id === orderId);
+  const given = crypto.createHash('sha256').update(String(body?.accessToken || '')).digest();
+  const stored = Buffer.from(String(order?.accessTokenHash || ''), 'hex');
+  if (!order || stored.length !== given.length || !crypto.timingSafeEqual(given, stored)) {
+    return sendJson(res, 404, { error: 'Pedido não encontrado.' });
+  }
+  if (order.paymentOption !== 'PIX') {
+    return sendJson(res, 400, { error: 'Este pedido é de pagamento presencial na loja.' });
+  }
+  if (order.paymentStatus === 'PAGO' || order.status === 'CANCELADO'
+    || !['AGUARDANDO_PAGAMENTO','COMPROVANTE_ENVIADO','PAGAMENTO_EM_ANALISE','PAGAMENTO_RECUSADO'].includes(financialOf(order))) {
+    return sendJson(res, 400, { error: 'Este pedido não está aguardando comprovante.' });
+  }
+  const validated = validateReceiptInput(body?.receipt);
+  if (validated.error) return sendJson(res, 400, { error: validated.error });
+  const now = new Date().toISOString();
+  order.receipt = validated.receipt;
+  order.financialStatus = 'COMPROVANTE_ENVIADO';
+  order.financialHistory = [...(order.financialHistory || []),
+    { status: 'COMPROVANTE_ENVIADO', at: now, by: 'Cliente (catálogo)' }];
+  order.updatedAt = now;
+  loja.dataRevision = (loja.dataRevision || 0) + 1;
+  loja.updatedAt = now;
+  await persist(db);
+  sendJson(res, 200, { ok: true, order: publicOrderConfirmation(order, loja) });
 }
 
 // ---------------------------------------------------------------------------
@@ -1733,6 +1954,10 @@ export default async function handler(req, res) {
     if (req.method === 'GET' && catalogMatch) return await handlePublicCatalog(req, res, decodeURIComponent(catalogMatch[1]));
     const catalogOrderMatch = /^\/catalogo\/([^/]+)\/pedidos$/.exec(pathname);
     if (req.method === 'POST' && catalogOrderMatch) return await handlePublicCatalogOrder(req, res, decodeURIComponent(catalogOrderMatch[1]), body);
+    const catalogReceiptMatch = /^\/catalogo\/([^/]+)\/pedidos\/([^/]+)\/comprovante$/.exec(pathname);
+    if (req.method === 'POST' && catalogReceiptMatch) {
+      return await handlePublicCatalogReceipt(req, res, decodeURIComponent(catalogReceiptMatch[1]), decodeURIComponent(catalogReceiptMatch[2]), body);
+    }
     if (req.method === 'GET' && pathname === '/master/lojas') return await handleMasterLojas(req, res);
     const statusMatch = /^\/master\/lojas\/([^/]+)\/status$/.exec(pathname);
     if (req.method === 'POST' && statusMatch) {
@@ -1766,4 +1991,6 @@ export const __test__ = {
   hasUnreplacedPasswordPlaceholder,
   databaseErrorInfo,
   getSupabaseDatabaseUrls,
+  buildPixPayload,
+  validateReceiptInput,
 };

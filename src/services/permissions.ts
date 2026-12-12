@@ -76,6 +76,7 @@ export const PERMISSION_MODULES: PermissionModule[] = [
     { key: 'catalog.share', label: 'Compartilhar link do catálogo' },
     { key: 'catalog.orders', label: 'Consultar pedidos recebidos' },
     { key: 'catalog.updateStatus', label: 'Atualizar status dos pedidos' },
+    { key: 'catalog.approvePayment', label: 'Conferir comprovante e aprovar/recusar pagamento Pix' },
     { key: 'catalog.configure', label: 'Configurar catálogo, link e locais de retirada', critical: true },
   ]},
   { id: 'administracao', label: 'ADMINISTRAÇÃO', permissions: [
@@ -107,7 +108,7 @@ const CASHIER_DEFAULTS = [
   ...SELLER_DEFAULTS,
   'cash.open', 'cash.close', 'cash.movements', 'cash.viewClosing', 'cash.reprintClosing',
   'pdv.printSalesReport',
-  'catalog.updateStatus',
+  'catalog.updateStatus', 'catalog.approvePayment',
 ];
 const MANAGER_DEFAULTS = ALL_PERMISSION_KEYS.filter(
   (k) => !CRITICAL_PERMISSIONS.has(k) && k !== 'stock.delete' && k !== 'promo.delete',
