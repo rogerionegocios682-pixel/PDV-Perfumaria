@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ShieldCheck, Store, RefreshCw, LogOut, CheckCircle2, Ban, Clock, KeyRound, Package, ShoppingBag, Users } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api, LojaMasterInfo } from '../services/api';
+import { BrandMark } from '../components/common/BrandLogo';
 
 const statusStyle: Record<LojaMasterInfo['status'], { label: string; cls: string }> = {
   PENDENTE: { label: 'Pendente', cls: 'bg-amber-100 text-amber-800 border-amber-200' },
@@ -63,10 +64,10 @@ export const MasterPanel: React.FC = () => {
       <header className="bg-stone-900 text-white">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#8a4b2a]"><ShieldCheck className="h-6 w-6" /></div>
+            <BrandMark className="h-11 w-11 shrink-0" />
             <div>
               <h1 className="font-serif text-xl leading-tight">Painel Master</h1>
-              <p className="text-xs text-stone-300">Elegance Perfumaria &amp; Calçados — lojas cadastradas</p>
+              <p className="text-xs text-stone-300">PDV Gestão · Herculano Gestor — lojas cadastradas</p>
             </div>
           </div>
           <div className="flex gap-2">
