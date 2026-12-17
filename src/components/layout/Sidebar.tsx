@@ -19,6 +19,7 @@ import {
   AlertTriangle,
   Store,
   Beer,
+  FileText,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { db } from '../../services/db';
@@ -71,6 +72,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badgeColor: 'bg-amber-50 text-amber-800 border border-amber-200',
     },
     ...(db.getSettings().segment === 'DEPOSITO_BEBIDAS' ? [{ id: 'beverage', label: 'Depósito de Bebidas', icon: Beer }] : []),
+    { id: 'fiscal', label: 'Fiscal NFC-e', icon: FileText },
     { id: 'reports', label: 'Relatórios', icon: BarChart3 },
     { id: 'sellers', label: 'Vendedores', icon: UserCheck },
     { id: 'audit', label: 'Histórico', icon: History },

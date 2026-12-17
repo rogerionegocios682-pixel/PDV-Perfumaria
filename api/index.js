@@ -24,6 +24,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  defaultFiscalConfig, sanitizeFiscalConfig, fiscalReadiness, buildFiscalPayload,
+  idempotencyKey, encryptSecret, fiscalSecretsConfigured, providerRequest,
+  interpretProviderResult, cancelDeadline, validCnpj, onlyDigits,
+} from './fiscal.mjs';
 
 const MASTER_EMAIL = 'rogerionegocios682@gmail.com';
 const MASTER_NAME = 'Rogerio Herculano';
@@ -972,6 +977,7 @@ const PERMISSION_KEYS = [
   'reports.own','reports.others','reports.general','reports.financial','reports.stock','reports.export','reports.print',
   'catalog.view','catalog.share','catalog.orders','catalog.updateStatus','catalog.approvePayment','catalog.configure',
   'admin.usersCreate','admin.usersEdit','admin.usersBlock','admin.changeRole','admin.managePermissions','admin.companySettings','admin.fiscalSettings','admin.auditLogs',
+  'fiscal.emit','fiscal.view','fiscal.cancel','fiscal.reprint',
 ];
 const CRITICAL_PERMISSIONS = new Set([
   'admin.usersCreate','admin.usersEdit','admin.usersBlock','admin.changeRole',
@@ -999,7 +1005,7 @@ function roleDefaultPermissions(role) {
   if (role === 'MANAGER') {
     return new Set(PERMISSION_KEYS.filter((k) => !CRITICAL_PERMISSIONS.has(k) && k !== 'stock.delete' && k !== 'promo.delete'));
   }
-  const seller = ['pdv.access','pdv.sell','pdv.discount','pdv.history','pdv.printReceipt','reports.own','catalog.view','catalog.share','catalog.orders'];
+  const seller = ['pdv.access','pdv.sell','pdv.discount','pdv.history','pdv.printReceipt','reports.own','catalog.view','catalog.share','catalog.orders','fiscal.emit','fiscal.view','fiscal.reprint'];
   if (role === 'CASHIER') {
     return new Set([...seller, 'cash.open','cash.close','cash.movements','cash.viewClosing','cash.reprintClosing','pdv.printSalesReport','catalog.updateStatus','catalog.approvePayment']);
   }
@@ -1966,6 +1972,297 @@ async function handleMasterLojaStatus(req, res, body, lojaId) {
 }
 
 // ---------------------------------------------------------------------------
+// Módulo fiscal NFC-e (65) / NF-e (55) — foco NFC-e SEFAZ-PE; NF-e preparada.
+// Config, documentos, logs e segredos cifrados vivem em loja.fiscal /
+// loja.fiscalSecrets, FORA do `data` sincronizável: o frontend não grava
+// documento fiscal pelo POST /state e nunca recebe segredo de volta.
+// ---------------------------------------------------------------------------
+function fiscalOf(loja) {
+  if (!loja.fiscal || typeof loja.fiscal !== 'object') {
+    loja.fiscal = { config: defaultFiscalConfig(), documents: [], logs: [] };
+  }
+  if (!Array.isArray(loja.fiscal.documents)) loja.fiscal.documents = [];
+  if (!Array.isArray(loja.fiscal.logs)) loja.fiscal.logs = [];
+  loja.fiscal.config = sanitizeFiscalConfig(loja.fiscal.config, loja.fiscal.config);
+  return loja.fiscal;
+}
+function fiscalLog(loja, actor, action, details, documentId) {
+  const fiscal = fiscalOf(loja);
+  fiscal.logs.unshift({
+    id: 'flog_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+    at: new Date().toISOString(), actorId: actor?.id || '', actorName: actor?.name || '',
+    action, details: String(details || '').slice(0, 500), documentId: documentId || null,
+  });
+  fiscal.logs = fiscal.logs.slice(0, 500);
+}
+async function requireFiscal(req, res, permissionKey) {
+  const auth = await requireLojaAuth(req);
+  if (auth.error) { sendJson(res, 401, { error: auth.error, code: auth.code }); return null; }
+  const actor = resolveActor(auth.loja, auth.payload);
+  if (!actor) { sendJson(res, 403, { error: 'Usuário da sessão não encontrado no cadastro da loja.' }); return null; }
+  if (permissionKey && !actor.owner && !effectivePermission(actor.subject, permissionKey)) {
+    sendJson(res, 403, { error: 'Você não tem permissão para esta operação fiscal.', code: 'SEM_PERMISSAO' });
+    return null;
+  }
+  return { ...auth, actor };
+}
+function publicFiscalDocument(doc, { withXml = false } = {}) {
+  const { xml, payload, ...rest } = doc;
+  return { ...rest, hasXml: !!xml, ...(withXml ? { xml: xml || null } : {}) };
+}
+
+async function handleFiscalStatus(req, res) {
+  const ctx = await requireFiscal(req, res, 'fiscal.view');
+  if (!ctx) return;
+  const fiscal = fiscalOf(ctx.loja);
+  const counts = {};
+  for (const d of fiscal.documents) counts[d.status] = (counts[d.status] || 0) + 1;
+  sendJson(res, 200, {
+    ok: true, config: fiscal.config, readiness: fiscalReadiness(fiscal.config),
+    secretsEncryptionConfigured: fiscalSecretsConfigured(),
+    mockProvider: process.env.FISCAL_PROVIDER_MOCK === '1',
+    counts, logs: fiscal.logs.slice(0, 50),
+  });
+}
+
+async function handleFiscalConfig(req, res, body) {
+  const ctx = await requireFiscal(req, res, 'admin.fiscalSettings');
+  if (!ctx) return;
+  const fiscal = fiscalOf(ctx.loja);
+  const before = fiscal.config;
+  fiscal.config = sanitizeFiscalConfig(body?.config, before);
+  // Numeração nunca volta atrás depois de documento emitido na série.
+  for (const [field, model] of [['proximoNumeroNfce', 65], ['proximoNumeroNfe', 55]]) {
+    const maxUsed = fiscal.documents.filter((d) => d.model === model).reduce((m, d) => Math.max(m, d.number || 0), 0);
+    if (fiscal.config[field] <= maxUsed) fiscal.config[field] = maxUsed + 1;
+  }
+  fiscalLog(ctx.loja, ctx.actor, 'CONFIG', `Configuração fiscal atualizada (ambiente ${fiscal.config.ambiente}, UF ${fiscal.config.uf}, módulo ${fiscal.config.enabled ? 'ativado' : 'desativado'}).`);
+  await persist(ctx.db);
+  sendJson(res, 200, { ok: true, config: fiscal.config, readiness: fiscalReadiness(fiscal.config) });
+}
+
+// Segredos: certificado A1 (.pfx base64) + senha, CSC/idCSC, token do
+// provedor. Guardados cifrados; a resposta só confirma presença.
+async function handleFiscalSecrets(req, res, body) {
+  const ctx = await requireFiscal(req, res, 'admin.fiscalSettings');
+  if (!ctx) return;
+  if (!fiscalSecretsConfigured()) {
+    return sendJson(res, 503, { error: 'FISCAL_SECRET_KEY não configurada no servidor (Vercel → Environment Variables). Sem ela nenhum segredo fiscal é guardado.' });
+  }
+  const fiscal = fiscalOf(ctx.loja);
+  if (!ctx.loja.fiscalSecrets || typeof ctx.loja.fiscalSecrets !== 'object') ctx.loja.fiscalSecrets = {};
+  const secrets = ctx.loja.fiscalSecrets;
+  try {
+    if (body?.certificatePfxBase64) {
+      const b64 = String(body.certificatePfxBase64).replace(/^data:[^,]+,/, '');
+      if (b64.length > 200000 || !/^[A-Za-z0-9+/=]+$/.test(b64)) {
+        return sendJson(res, 400, { error: 'Certificado A1 inválido: envie o arquivo .pfx da empresa.' });
+      }
+      if (!body.certificatePassword) return sendJson(res, 400, { error: 'Informe a senha do certificado A1.' });
+      secrets.certificatePfx = encryptSecret(b64);
+      secrets.certificatePassword = encryptSecret(String(body.certificatePassword));
+      fiscal.config.hasCertificate = true;
+      fiscal.config.certificateExpiresAt = body.certificateExpiresAt || null;
+      fiscal.config.certificateSubject = String(body.certificateSubject || '').slice(0, 200);
+      fiscalLog(ctx.loja, ctx.actor, 'CERTIFICADO', 'Certificado digital A1 atualizado (guardado cifrado no servidor).');
+    }
+    if (body?.csc) {
+      secrets.csc = encryptSecret(String(body.csc));
+      fiscal.config.hasCsc = true;
+      fiscal.config.cscId = String(body.cscId || fiscal.config.cscId || '').slice(0, 20);
+      fiscalLog(ctx.loja, ctx.actor, 'CSC', 'CSC da NFC-e atualizado (guardado cifrado no servidor).');
+    }
+    if (body?.providerToken) {
+      secrets.providerToken = encryptSecret(String(body.providerToken));
+      fiscal.config.hasProviderToken = true;
+      fiscalLog(ctx.loja, ctx.actor, 'PROVEDOR', 'Token do provedor fiscal atualizado (guardado cifrado no servidor).');
+    }
+  } catch (err) {
+    return sendJson(res, 503, { error: err.message });
+  }
+  await persist(ctx.db);
+  sendJson(res, 200, { ok: true, config: fiscal.config, readiness: fiscalReadiness(fiscal.config) });
+}
+
+async function transmitFiscalDocument(ctx, doc) {
+  const fiscal = fiscalOf(ctx.loja);
+  const config = fiscal.config;
+  doc.attempts = (doc.attempts || 0) + 1;
+  doc.lastAttemptAt = new Date().toISOString();
+  try {
+    const result = await providerRequest(config, ctx.loja.fiscalSecrets || {},
+      doc.model === 65 ? '/nfce' : '/nfe', { body: { ...doc.payload, idempotencyKey: doc.idempotencyKey } });
+    const interpreted = interpretProviderResult(result);
+    doc.status = interpreted.status;
+    doc.cStat = interpreted.cStat;
+    doc.xMotivo = interpreted.xMotivo;
+    doc.mock = !!result.mock;
+    if (interpreted.status === 'AUTORIZADA') {
+      doc.accessKey = onlyDigits(result.chaveAcesso);
+      doc.protocol = String(result.protocolo);
+      doc.xml = typeof result.xml === 'string' ? result.xml.slice(0, 2000000) : null;
+      doc.qrCodeUrl = result.qrCodeUrl || result.qrcode || null;
+      doc.danfeUrl = result.danfeUrl || null;
+      doc.authorizedAt = new Date().toISOString();
+      doc.contingency = false;
+    }
+    fiscalLog(ctx.loja, ctx.actor, 'EMISSAO',
+      `${doc.model === 65 ? 'NFC-e' : 'NF-e'} série ${doc.series} nº ${doc.number}: ${doc.status} (cStat ${doc.cStat ?? '-'} — ${doc.xMotivo})${doc.mock ? ' [MOCK homologação, sem valor fiscal]' : ''}`, doc.id);
+  } catch (err) {
+    if (err.code === 'PROVIDER_UNREACHABLE' && config.contingencyEnabled && doc.model === 65) {
+      doc.status = 'CONTINGENCIA';
+      doc.contingency = true;
+      doc.xMotivo = 'Sem comunicação com provedor/SEFAZ — emitida em contingência off-line (tpEmis=9). Transmitir assim que a conexão voltar.';
+      doc.payload = { ...doc.payload, tipoEmissao: 9 };
+      fiscalLog(ctx.loja, ctx.actor, 'CONTINGENCIA', `NFC-e nº ${doc.number} em contingência: ${err.message}`, doc.id);
+    } else {
+      doc.status = 'PENDENTE';
+      doc.xMotivo = err.message;
+      fiscalLog(ctx.loja, ctx.actor, 'EMISSAO_FALHA', `${doc.model === 65 ? 'NFC-e' : 'NF-e'} nº ${doc.number} pendente: ${err.message}`, doc.id);
+    }
+  }
+  return doc;
+}
+
+async function handleFiscalEmit(req, res, body) {
+  const ctx = await requireFiscal(req, res, 'fiscal.emit');
+  if (!ctx) return;
+  const fiscal = fiscalOf(ctx.loja);
+  const config = fiscal.config;
+  const model = Number(body?.model) === 55 ? 55 : 65;
+  if (!config.enabled) return sendJson(res, 400, { error: 'Módulo fiscal desativado. Ative em Configurações → Fiscal/Tributário.' });
+  const readiness = fiscalReadiness(config);
+  if (!readiness.ready && process.env.FISCAL_PROVIDER_MOCK !== '1') {
+    return sendJson(res, 400, { error: 'Configuração fiscal incompleta: ' + readiness.missing.join(' '), missing: readiness.missing });
+  }
+  const saleId = String(body?.saleId || '');
+  const data = ctx.loja.data && typeof ctx.loja.data === 'object' ? ctx.loja.data : {};
+  const sale = (Array.isArray(data.sales) ? data.sales : []).find((s) => s && s.id === saleId);
+  if (!sale) return sendJson(res, 404, { error: 'Venda não encontrada no servidor. Aguarde a sincronização do PDV e tente de novo.' });
+  if (sale.status === 'CANCELADA') return sendJson(res, 400, { error: 'Venda cancelada não emite documento fiscal.' });
+
+  // Idempotência: mesma venda + modelo nunca gera dois documentos vivos.
+  const key = idempotencyKey(ctx.loja.id, sale.id, model);
+  const existing = fiscal.documents.find((d) => d.idempotencyKey === key && !['REJEITADA', 'DENEGADA'].includes(d.status));
+  if (existing) {
+    if (existing.status === 'PENDENTE' || existing.status === 'CONTINGENCIA') {
+      await transmitFiscalDocument(ctx, existing);
+      await persist(ctx.db);
+    }
+    return sendJson(res, 200, { ok: true, document: publicFiscalDocument(existing), deduplicated: true });
+  }
+
+  const productsById = new Map((Array.isArray(data.products) ? data.products : []).map((p) => [p.id, p]));
+  const series = model === 65 ? config.serieNfce : config.serieNfe;
+  const number = model === 65 ? config.proximoNumeroNfce : config.proximoNumeroNfe;
+  const { payload, errors } = buildFiscalPayload({ sale, productsById, config, model, numero: number, serie: series });
+  if (errors.length) {
+    return sendJson(res, 422, { error: 'Dados fiscais incompletos/inválidos — nada foi transmitido.', errors });
+  }
+  const doc = {
+    id: 'fdoc_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+    idempotencyKey: key, model, series, number,
+    saleId: sale.id, saleNumber: sale.saleNumber, cashRegisterId: sale.cashRegisterId || null,
+    operatorId: ctx.actor.id, operatorName: ctx.actor.name,
+    customerName: sale.customerName || '', customerDocument: onlyDigits(sale.customerDocument) || '',
+    total: sale.total, taxTotal: payload.totais.valorTributos,
+    ambiente: config.ambiente, uf: config.uf,
+    status: 'PENDENTE', cStat: null, xMotivo: '', accessKey: null, protocol: null,
+    xml: null, qrCodeUrl: null, danfeUrl: null, contingency: false, mock: false,
+    attempts: 0, payload, createdAt: new Date().toISOString(), authorizedAt: null,
+    cancelledAt: null, cancelReason: null, cancelProtocol: null,
+  };
+  fiscal.documents.unshift(doc);
+  if (model === 65) config.proximoNumeroNfce = number + 1; else config.proximoNumeroNfe = number + 1;
+  await transmitFiscalDocument(ctx, doc);
+  await persist(ctx.db);
+  sendJson(res, 200, { ok: true, document: publicFiscalDocument(doc) });
+}
+
+async function handleFiscalDocuments(req, res, url) {
+  const ctx = await requireFiscal(req, res, 'fiscal.view');
+  if (!ctx) return;
+  const fiscal = fiscalOf(ctx.loja);
+  const q = url.searchParams;
+  let docs = fiscal.documents;
+  if (q.get('status')) docs = docs.filter((d) => d.status === q.get('status'));
+  if (q.get('model')) docs = docs.filter((d) => d.model === Number(q.get('model')));
+  if (q.get('operator')) docs = docs.filter((d) => (d.operatorName || '').toLowerCase().includes(q.get('operator').toLowerCase()));
+  if (q.get('from')) docs = docs.filter((d) => d.createdAt >= q.get('from'));
+  if (q.get('to')) docs = docs.filter((d) => d.createdAt <= q.get('to') + 'T23:59:59');
+  if (q.get('search')) {
+    const term = q.get('search').toLowerCase();
+    docs = docs.filter((d) => String(d.number).includes(term) || (d.accessKey || '').includes(term)
+      || String(d.saleNumber).includes(term) || (d.customerName || '').toLowerCase().includes(term));
+  }
+  sendJson(res, 200, { ok: true, documents: docs.slice(0, 300).map((d) => publicFiscalDocument(d)) });
+}
+
+async function handleFiscalDocumentAction(req, res, body, documentId, action) {
+  const permission = action === 'cancel' ? 'fiscal.cancel' : action === 'xml' ? 'fiscal.view' : 'fiscal.emit';
+  const ctx = await requireFiscal(req, res, permission);
+  if (!ctx) return;
+  const fiscal = fiscalOf(ctx.loja);
+  const doc = fiscal.documents.find((d) => d.id === documentId);
+  if (!doc) return sendJson(res, 404, { error: 'Documento fiscal não encontrado nesta empresa.' });
+
+  if (action === 'xml') {
+    if (!doc.xml) return sendJson(res, 404, { error: 'XML ainda não disponível (documento não autorizado).' });
+    return sendJson(res, 200, { ok: true, document: publicFiscalDocument(doc, { withXml: true }) });
+  }
+  if (action === 'reprocess') {
+    if (!['PENDENTE', 'CONTINGENCIA', 'REJEITADA'].includes(doc.status)) {
+      return sendJson(res, 400, { error: `Documento ${doc.status} não pode ser reprocessado.` });
+    }
+    await transmitFiscalDocument(ctx, doc);
+    await persist(ctx.db);
+    return sendJson(res, 200, { ok: true, document: publicFiscalDocument(doc) });
+  }
+  if (action === 'consult') {
+    if (!doc.accessKey) return sendJson(res, 400, { error: 'Documento sem chave de acesso para consultar.' });
+    try {
+      const result = await providerRequest(fiscal.config, ctx.loja.fiscalSecrets || {},
+        `/consultar/${doc.accessKey}`, { method: 'GET' });
+      fiscalLog(ctx.loja, ctx.actor, 'CONSULTA', `Consulta ${doc.accessKey}: cStat ${result.cStat ?? '-'} — ${result.xMotivo || ''}`, doc.id);
+      await persist(ctx.db);
+      return sendJson(res, 200, { ok: true, result: { cStat: result.cStat ?? null, xMotivo: result.xMotivo || '', mock: !!result.mock }, document: publicFiscalDocument(doc) });
+    } catch (err) {
+      return sendJson(res, 502, { error: err.message });
+    }
+  }
+  if (action === 'cancel') {
+    if (doc.status !== 'AUTORIZADA') return sendJson(res, 400, { error: 'Só documento autorizado pode ser cancelado.' });
+    const reason = String(body?.reason || '').trim();
+    if (reason.length < 15) return sendJson(res, 400, { error: 'Motivo do cancelamento deve ter no mínimo 15 caracteres (regra SEFAZ).' });
+    const deadline = cancelDeadline(doc, fiscal.config);
+    if (Date.now() > deadline.getTime()) {
+      return sendJson(res, 400, { error: `Prazo de cancelamento encerrado em ${deadline.toLocaleString('pt-BR')} (regra configurada/SEFAZ-${fiscal.config.uf}).` });
+    }
+    try {
+      const result = await providerRequest(fiscal.config, ctx.loja.fiscalSecrets || {}, '/cancelar', {
+        body: { chaveAcesso: doc.accessKey, protocolo: doc.protocol, justificativa: reason, modelo: doc.model },
+      });
+      const cStat = Number(result.cStat);
+      if (![135, 136, 155].includes(cStat)) {
+        fiscalLog(ctx.loja, ctx.actor, 'CANCELAMENTO_RECUSADO', `cStat ${cStat} — ${result.xMotivo || ''}`, doc.id);
+        await persist(ctx.db);
+        return sendJson(res, 422, { error: `Cancelamento recusado pela SEFAZ/provedor (cStat ${cStat}): ${result.xMotivo || ''}` });
+      }
+      doc.status = 'CANCELADA';
+      doc.cancelledAt = new Date().toISOString();
+      doc.cancelReason = reason;
+      doc.cancelProtocol = result.protocolo ? String(result.protocolo) : null;
+      fiscalLog(ctx.loja, ctx.actor, 'CANCELAMENTO', `${doc.model === 65 ? 'NFC-e' : 'NF-e'} nº ${doc.number} cancelada: ${reason}`, doc.id);
+      await persist(ctx.db);
+      return sendJson(res, 200, { ok: true, document: publicFiscalDocument(doc) });
+    } catch (err) {
+      return sendJson(res, 502, { error: err.message });
+    }
+  }
+  return sendJson(res, 404, { error: 'Ação fiscal não encontrada.' });
+}
+
+// ---------------------------------------------------------------------------
 // Entrypoint (função serverless da Vercel — Node ESM, sem build)
 // ---------------------------------------------------------------------------
 export default async function handler(req, res) {
@@ -2002,6 +2299,15 @@ export default async function handler(req, res) {
     const catalogReceiptMatch = /^\/catalogo\/([^/]+)\/pedidos\/([^/]+)\/comprovante$/.exec(pathname);
     if (req.method === 'POST' && catalogReceiptMatch) {
       return await handlePublicCatalogReceipt(req, res, decodeURIComponent(catalogReceiptMatch[1]), decodeURIComponent(catalogReceiptMatch[2]), body);
+    }
+    if (req.method === 'GET' && pathname === '/fiscal/status') return await handleFiscalStatus(req, res);
+    if (req.method === 'POST' && pathname === '/fiscal/config') return await handleFiscalConfig(req, res, body);
+    if (req.method === 'POST' && pathname === '/fiscal/secrets') return await handleFiscalSecrets(req, res, body);
+    if (req.method === 'POST' && pathname === '/fiscal/emit') return await handleFiscalEmit(req, res, body);
+    if (req.method === 'GET' && pathname === '/fiscal/documents') return await handleFiscalDocuments(req, res, url);
+    const fiscalDocMatch = /^\/fiscal\/documents\/([^/]+)\/(cancel|reprocess|consult|xml)$/.exec(pathname);
+    if (fiscalDocMatch && (req.method === 'POST' || req.method === 'GET')) {
+      return await handleFiscalDocumentAction(req, res, body, decodeURIComponent(fiscalDocMatch[1]), fiscalDocMatch[2]);
     }
     if (req.method === 'GET' && pathname === '/master/lojas') return await handleMasterLojas(req, res);
     const statusMatch = /^\/master\/lojas\/([^/]+)\/status$/.exec(pathname);

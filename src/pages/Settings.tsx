@@ -19,6 +19,7 @@ import { StoreSettings } from '../types';
 import { StoreLogo } from '../components/common/BrandLogo';
 import { LOGO_ACCEPT, processStoreLogoFile } from '../services/storeLogo';
 import { useAuth } from '../context/AuthContext';
+import { FiscalSettings } from '../components/fiscal/FiscalSettings';
 import { clearPrintQueue, enqueuePrint, escposText, printAirPrint, printBluetooth, printQueue, printUsb, printerSupport, removePrintJob, shareReceipt, testLines } from '../services/printer';
 
 export const Settings: React.FC = () => {
@@ -400,6 +401,8 @@ export const Settings: React.FC = () => {
           <button type="button" onClick={()=>{db.saveSettings(settings);setSuccessMsg('Impressora salva!');}} className="px-4 py-2 bg-amber-600 text-white rounded-xl text-xs font-bold">Salvar impressora</button>
         </div>
       </div>
+      <FiscalSettings />
+
       {/* Backup & Factory Reset */}
       <div className="bg-white rounded-2xl border border-stone-200/80 shadow-xs p-6 space-y-4">
         <div className="flex items-center space-x-2 pb-3 border-b border-stone-100 text-stone-900 font-serif font-bold text-base">
