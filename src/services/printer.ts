@@ -1,5 +1,5 @@
 // Impressora térmica 58mm ESC/POS: Bluetooth (Web Bluetooth/BLE), USB (WebUSB) e navegador/rede.
-export type PrinterConnection='BLUETOOTH'|'USB'|'NAVEGADOR'|'REDE';
+export type PrinterConnection='BLUETOOTH'|'USB'|'NAVEGADOR'|'REDE'|'AIRPRINT'|'COMPARTILHAR';
 export interface PrinterConfig{connection?:PrinterConnection;paperMm?:58|80;autoPrint?:boolean;networkHost?:string;networkPort?:number}
 const enc=new TextEncoder();
 export function escposText(lines:string[],paperMm=58){const cols=paperMm===58?32:48;const clean=lines.map(l=>l.normalize('NFD').replace(/[\u0300-\u036f]/g,'').slice(0,cols));const body=clean.join('\n')+'\n\n\n';return new Uint8Array([0x1b,0x40,...enc.encode(body),0x1d,0x56,0x00]);}
@@ -22,9 +22,31 @@ export async function printUsb(data:Uint8Array){
  throw new Error('Nenhuma interface USB de impressão encontrada.');
 }
 export async function printConfigured(data:Uint8Array,cfg:PrinterConfig={}){
+ if(cfg.connection==='AIRPRINT'||cfg.connection==='NAVEGADOR')return printAirPrint();
+ if(cfg.connection==='COMPARTILHAR')throw new Error('Use o botão Compartilhar do cupom para enviar PDF/texto/ESC-POS ao app ponte.');
+ if(isIOS()&&(cfg.connection==='BLUETOOTH'||cfg.connection==='USB'))throw new Error('iPhone/iOS não permite Web Bluetooth/WebUSB no Safari. Use AirPrint ou Compartilhar para app ponte; o cupom pode ficar na fila.');
  if(cfg.connection==='BLUETOOTH')return printBluetooth(data);
  if(cfg.connection==='USB')return printUsb(data);
  if(cfg.connection==='REDE')throw new Error('Impressora de rede: navegador não abre socket TCP direto. Instale a impressora no sistema e use Navegador, ou ponte local na porta 9100.');
  window.print();return 'Navegador';
 }
-export const printerSupport=()=>({bluetooth:!!(navigator as any).bluetooth,usb:!!(navigator as any).usb,secure:window.isSecureContext});
+export const isIOS=()=>/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+export const printerSupport=()=>({ios:isIOS(),bluetooth:!!(navigator as any).bluetooth&&!isIOS(),usb:!!(navigator as any).usb&&!isIOS(),secure:window.isSecureContext,share:!!(navigator as any).share,shareFiles:!!(navigator as any).canShare,airprint:true});
+export interface PrintJob{id:string;createdAt:string;title:string;lines:string[];paperMm:58|80;status:'PENDENTE'|'ENVIADO'}
+const QUEUE='pdv-print-queue-v1';
+export const printQueue=():PrintJob[]=>{try{return JSON.parse(localStorage.getItem(QUEUE)||'[]')}catch{return[]}};
+const saveQueue=(q:PrintJob[])=>localStorage.setItem(QUEUE,JSON.stringify(q.slice(-50)));
+export function enqueuePrint(title:string,lines:string[],paperMm:58|80=58){const job:PrintJob={id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),createdAt:new Date().toISOString(),title,lines,paperMm,status:'PENDENTE'};saveQueue([...printQueue(),job]);return job}
+export function removePrintJob(id:string){saveQueue(printQueue().filter(j=>j.id!==id))}
+export function clearPrintQueue(){localStorage.removeItem(QUEUE)}
+export function markPrintJobSent(id:string){saveQueue(printQueue().map(j=>j.id===id?{...j,status:'ENVIADO'}:j))}
+export const receiptText=(lines:string[])=>lines.join('\n');
+export async function shareReceipt(title:string,lines:string[],paperMm:58|80=58,pdf?:Blob){
+ const text=receiptText(lines);const esc=new File([escposText(lines,paperMm) as BlobPart],`${title}.escpos`,{type:'application/octet-stream'});
+ const txt=new File([text],`${title}.txt`,{type:'text/plain'});const files=pdf?[new File([pdf],`${title}.pdf`,{type:'application/pdf'}),txt,esc]:[txt,esc];
+ const nav:any=navigator;
+ if(nav.share&&(!nav.canShare||nav.canShare({files}))){await nav.share({title,text,files});return 'Compartilhado';}
+ if(nav.share){await nav.share({title,text});return 'Compartilhado (texto)';}
+ const blob=pdf||txt;const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=(blob as File).name||`${title}.txt`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000);return 'Arquivo baixado';
+}
+export function printAirPrint(){window.print();return 'AirPrint / navegador'}

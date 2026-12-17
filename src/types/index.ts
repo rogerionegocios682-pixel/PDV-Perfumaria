@@ -477,7 +477,7 @@ export interface StoreSettings {
   logoDataUrl?: string;
   segment?: 'GERAL' | 'DEPOSITO_BEBIDAS';
   defaultDeliveryFee?: number;
-  printerConnection?: 'BLUETOOTH'|'USB'|'NAVEGADOR'|'REDE';
+  printerConnection?: 'BLUETOOTH'|'USB'|'NAVEGADOR'|'REDE'|'AIRPRINT'|'COMPARTILHAR';
   printerPaperMm?: 58|80;
   printerAutoPrint?: boolean;
   printerNetworkHost?: string;

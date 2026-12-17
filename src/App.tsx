@@ -120,7 +120,7 @@ const AppContent: React.FC = () => {
   if (!isLoggedIn) return <Login />;
 
   return (
-    <div className="min-h-screen bg-[#f7efe6] text-stone-900 flex flex-col font-sans selection:bg-amber-500 selection:text-white">
+    <div className="min-h-dvh bg-[#f7efe6] text-stone-900 flex flex-col font-sans selection:bg-amber-500 selection:text-white">
       {/* Top Application Header */}
       <Header
         onOpenSearch={() => setIsSearchOpen(true)}
@@ -140,7 +140,7 @@ const AppContent: React.FC = () => {
         />
 
         {/* Dynamic Page Container */}
-        <main className="flex-1 p-3 sm:p-6 lg:p-8 min-w-0 overflow-y-auto pb-24 md:pb-8">
+        <main className="flex-1 p-3 sm:p-6 lg:p-8 min-w-0 overflow-y-auto pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-8">
           {renderCurrentView()}
         </main>
       </div>

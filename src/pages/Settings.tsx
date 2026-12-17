@@ -19,7 +19,7 @@ import { StoreSettings } from '../types';
 import { StoreLogo } from '../components/common/BrandLogo';
 import { LOGO_ACCEPT, processStoreLogoFile } from '../services/storeLogo';
 import { useAuth } from '../context/AuthContext';
-import { escposText, printBluetooth, printUsb, printerSupport, testLines } from '../services/printer';
+import { clearPrintQueue, enqueuePrint, escposText, printAirPrint, printBluetooth, printQueue, printUsb, printerSupport, removePrintJob, shareReceipt, testLines } from '../services/printer';
 
 export const Settings: React.FC = () => {
   const { hasPermission } = useAuth();
@@ -380,19 +380,23 @@ export const Settings: React.FC = () => {
 
       <div className="bg-white rounded-2xl border border-stone-200/80 shadow-xs p-6 space-y-4">
         <div className="font-serif font-bold">Impressoras térmicas</div>
-        <p className="text-xs text-stone-500">58mm ESC/POS, largura útil 48mm, 203dpi, 90mm/s. Bluetooth: Chrome/Edge Android ou computador com HTTPS; iPhone/Safari não suporta Web Bluetooth. Impressora Bluetooth clássica SPP pode exigir app ponte ESC/POS no Android. USB: WebUSB Chrome/Edge. Rede: instale no sistema e use Navegador, ou ponte local porta 9100.</p>
+        <p className="text-xs text-stone-500">58mm ESC/POS, largura útil 48mm, 203dpi, 90mm/s. iPhone/iOS: use AirPrint (impressora compatível na mesma rede) ou Compartilhar PDF/texto/ESC-POS para app ponte — Safari não permite Web Bluetooth/WebUSB. Android/computador: Bluetooth/USB no Chrome/Edge com HTTPS. Bluetooth clássico SPP pode exigir app ponte.</p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-          <label>Conexão padrão<select value={settings.printerConnection||'NAVEGADOR'} onChange={e=>setSettings({...settings,printerConnection:e.target.value as any})} className="w-full mt-1 px-3 py-2 border rounded-xl"><option value="BLUETOOTH">Bluetooth ESC/POS</option><option value="USB">USB</option><option value="NAVEGADOR">Navegador / impressora do sistema</option><option value="REDE">Rede (IP)</option></select></label>
+          <label>Conexão padrão<select value={settings.printerConnection||'NAVEGADOR'} onChange={e=>setSettings({...settings,printerConnection:e.target.value as any})} className="w-full mt-1 px-3 py-2 border rounded-xl"><option value="BLUETOOTH">Bluetooth ESC/POS</option><option value="USB">USB</option><option value="AIRPRINT">AirPrint / navegador (iPhone)</option><option value="COMPARTILHAR">Compartilhar para app ponte (iPhone)</option><option value="NAVEGADOR">Navegador / impressora do sistema</option><option value="REDE">Rede (IP)</option></select></label>
           <label>Papel<select value={settings.printerPaperMm||58} onChange={e=>setSettings({...settings,printerPaperMm:Number(e.target.value) as any})} className="w-full mt-1 px-3 py-2 border rounded-xl"><option value={58}>58mm (48mm útil)</option><option value={80}>80mm</option></select></label>
           <label>IP da impressora de rede<input value={settings.printerNetworkHost||''} onChange={e=>setSettings({...settings,printerNetworkHost:e.target.value})} placeholder="192.168.1.50" className="w-full mt-1 px-3 py-2 border rounded-xl"/></label>
           <label>Porta<input type="number" value={settings.printerNetworkPort||9100} onChange={e=>setSettings({...settings,printerNetworkPort:Number(e.target.value)})} className="w-full mt-1 px-3 py-2 border rounded-xl"/></label>
           <label className="flex gap-2 items-center"><input type="checkbox" checked={!!settings.printerAutoPrint} onChange={e=>setSettings({...settings,printerAutoPrint:e.target.checked})}/> Imprimir cupom automaticamente</label>
-          <div className="text-stone-500">Suporte neste aparelho: Bluetooth {printerSupport().bluetooth?'sim':'não'} · USB {printerSupport().usb?'sim':'não'} · HTTPS {printerSupport().secure?'sim':'não'}</div>
+          <div className="text-stone-500">Aparelho: {printerSupport().ios?'iPhone/iOS':'outro'} · AirPrint sim · Compartilhar {printerSupport().share?'sim':'não'} · Bluetooth {printerSupport().bluetooth?'sim':'não'} · USB {printerSupport().usb?'sim':'não'} · HTTPS {printerSupport().secure?'sim':'não'} · Fila: {printQueue().length} cupom(ns)</div>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <p className="text-xs text-stone-500">Instalar no iPhone: Safari → Compartilhar → Adicionar à Tela de Início. No Android/Chrome: menu → Instalar app.</p><div className="flex flex-wrap gap-2">
           <button type="button" onClick={async()=>{try{await printBluetooth(escposText(testLines(settings.storeName),settings.printerPaperMm||58));setSuccessMsg('Teste Bluetooth enviado!');}catch(e:any){setErrorMsg(e.message)}}} className="px-4 py-2 bg-emerald-700 text-white rounded-xl text-xs font-bold">Conectar Bluetooth e testar</button>
           <button type="button" onClick={async()=>{try{await printUsb(escposText(testLines(settings.storeName),settings.printerPaperMm||58));setSuccessMsg('Teste USB enviado!');}catch(e:any){setErrorMsg(e.message)}}} className="px-4 py-2 bg-stone-900 text-white rounded-xl text-xs font-bold">Conectar USB e testar</button>
-          <button type="button" onClick={()=>window.print()} className="px-4 py-2 bg-white border rounded-xl text-xs font-bold">Testar pelo navegador</button>
+          <button type="button" onClick={()=>printAirPrint()} className="px-4 py-2 bg-white border rounded-xl text-xs font-bold">Testar AirPrint</button>
+          <button type="button" onClick={async()=>{try{await shareReceipt('teste-impressao',testLines(settings.storeName),settings.printerPaperMm||58);setSuccessMsg('Teste compartilhado!')}catch(e:any){if(e?.name!=='AbortError')setErrorMsg(e.message)}}} className="px-4 py-2 bg-sky-700 text-white rounded-xl text-xs font-bold">Compartilhar teste</button>
+          <button type="button" onClick={()=>{enqueuePrint('Teste de impressão',testLines(settings.storeName),settings.printerPaperMm||58);setSuccessMsg('Teste guardado na fila.')}} className="px-4 py-2 bg-white border rounded-xl text-xs font-bold">Guardar teste na fila</button>
+          <button type="button" onClick={async()=>{const q=printQueue();if(!q.length){setErrorMsg('Fila vazia.');return}try{for(const j of q){await shareReceipt(j.title.replace(/[^\w-]+/g,'-'),j.lines,j.paperMm);removePrintJob(j.id)}setSuccessMsg('Fila compartilhada!')}catch(e:any){if(e?.name!=='AbortError')setErrorMsg(e.message)}}} className="px-4 py-2 bg-emerald-700 text-white rounded-xl text-xs font-bold">Enviar fila ({printQueue().length})</button>
+          <button type="button" onClick={()=>{clearPrintQueue();setSuccessMsg('Fila limpa.')}} className="px-4 py-2 bg-white border rounded-xl text-xs font-bold">Limpar fila</button>
           <button type="button" onClick={()=>{db.saveSettings(settings);setSuccessMsg('Impressora salva!');}} className="px-4 py-2 bg-amber-600 text-white rounded-xl text-xs font-bold">Salvar impressora</button>
         </div>
       </div>

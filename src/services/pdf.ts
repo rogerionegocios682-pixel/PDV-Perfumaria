@@ -10,6 +10,7 @@ function esc(s: string): string {
 
 interface PdfOptions {
   logoDataUrl?: string;
+  download?: boolean;
 }
 
 /** Extrai bytes e dimensões de uma data URL JPEG (formato gerado pelo upload da logo). */
@@ -114,6 +115,7 @@ export function downloadPdf(filename: string, title: string, lines: string[], op
   tail += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xref}\n%%EOF`;
   push(tail);
   const blob = new Blob(chunks as BlobPart[], { type: 'application/pdf' });
+  if (options.download === false) return blob;
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = filename; a.click();
@@ -208,3 +210,5 @@ export function closingLines(closing: CashClosing, sales: Sale[], settings: Stor
 export function downloadClosingPdf(closing: CashClosing, sales: Sale[], settings: StoreSettings): Blob {
   return downloadPdf(`fechamento-caixa-${closing.closedAt.slice(0, 10)}.pdf`, 'Fechamento de caixa', closingLines(closing, sales, settings), { logoDataUrl: settings.logoDataUrl });
 }
+
+export function createSalePdfBlob(sale: Sale, settings: StoreSettings): Blob { return downloadPdf(`venda-${sale.saleNumber}.pdf`, `Comprovante de venda #${sale.saleNumber}`, saleReceiptLines(sale, settings), { logoDataUrl: settings.logoDataUrl, download: false }); }

@@ -1,10 +1,10 @@
 import React from 'react';
-import { Printer, X, CheckCircle, Download, Sparkles } from 'lucide-react';
+import { Printer, X, CheckCircle, Download, Share2, ListPlus } from 'lucide-react';
 import { Sale, StoreSettings } from '../../types';
 import { db } from '../../services/db';
-import { downloadSalePdf } from '../../services/pdf';
+import { createSalePdfBlob, downloadSalePdf } from '../../services/pdf';
 import { StoreLogo } from './BrandLogo';
-import { escposText, printConfigured, saleLines } from '../../services/printer';
+import { enqueuePrint, escposText, isIOS, printAirPrint, printConfigured, saleLines, shareReceipt } from '../../services/printer';
 
 interface ReceiptModalProps {
   sale: Sale | null;
@@ -17,12 +17,15 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClos
 
   const settings: StoreSettings = db.getSettings();
 
-  const handlePrint = async () => { try { await printConfigured(escposText(saleLines(sale, settings), settings.printerPaperMm || 58), {connection: settings.printerConnection || 'NAVEGADOR', paperMm: settings.printerPaperMm || 58, networkHost: settings.printerNetworkHost, networkPort: settings.printerNetworkPort}); } catch(e:any){ alert(e?.message || 'Não foi possível imprimir. Use o botão PDF ou configure em Configurações > Impressoras.'); } };
+  const handlePrint = async () => { try { await printConfigured(escposText(saleLines(sale, settings), settings.printerPaperMm || 58), {connection: settings.printerConnection || 'NAVEGADOR', paperMm: settings.printerPaperMm || 58, networkHost: settings.printerNetworkHost, networkPort: settings.printerNetworkPort}); } catch(e:any){ if(isIOS()) enqueuePrint(`Venda #${sale.saleNumber}`, saleLines(sale,settings), settings.printerPaperMm||58); alert((e?.message||'Não foi possível imprimir.')+(isIOS()?' Cupom guardado na fila. Use AirPrint ou Compartilhar.':'')); } };
   const handlePdf = () => downloadSalePdf(sale, settings);
+  const lines = () => saleLines(sale, settings);
+  const handleShare = async () => { try { await shareReceipt(`venda-${sale.saleNumber}`, lines(), settings.printerPaperMm || 58, createSalePdfBlob(sale, settings)); } catch(e:any){ if(e?.name!=='AbortError') alert(e?.message||'Não foi possível compartilhar.'); } };
+  const handleQueue = () => { enqueuePrint(`Venda #${sale.saleNumber}`, lines(), settings.printerPaperMm || 58); alert('Cupom guardado na fila de impressão deste aparelho.'); };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-      <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-stone-200 animate-fade-in flex flex-col max-h-[90vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 pb-[calc(.75rem+env(safe-area-inset-bottom))] backdrop-blur-sm">
+      <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-stone-200 animate-fade-in flex flex-col max-h-[90dvh]">
         {/* Modal Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-stone-200 bg-stone-50 print:hidden">
           <div className="flex items-center space-x-2">
@@ -150,7 +153,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClos
         </div>
 
         {/* Modal Actions */}
-        <div className="p-4 bg-stone-100 border-t border-stone-200 flex items-center justify-end space-x-3 print:hidden">
+        <div className="p-3 sm:p-4 bg-stone-100 border-t border-stone-200 flex flex-wrap items-center justify-end gap-2 print:hidden">
           <button
             onClick={onClose}
             className="px-4 py-2 text-sm font-semibold text-stone-600 hover:text-stone-800 hover:bg-stone-200 rounded-xl transition-colors"
@@ -164,6 +167,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClos
             <Download className="w-4 h-4" />
             <span>Baixar PDF</span>
           </button>
+          <button onClick={handleQueue} className="px-4 py-2 text-sm font-bold bg-white border rounded-xl flex items-center gap-2"><ListPlus className="w-4 h-4"/><span>Fila</span></button>
+          <button onClick={handleShare} className="px-4 py-2 text-sm font-bold text-white bg-sky-700 rounded-xl flex items-center gap-2"><Share2 className="w-4 h-4"/><span>Compartilhar</span></button>
+          <button onClick={()=>printAirPrint()} className="px-4 py-2 text-sm font-bold bg-white border rounded-xl">AirPrint</button>
           <button
             onClick={handlePrint}
             className="px-5 py-2 text-sm font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-xl shadow-md flex items-center space-x-2 transition-all"

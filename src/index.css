@@ -25,3 +25,17 @@ button, select, input { touch-action: manipulation; }
 }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: #d8c3ab; border-radius: 8px; }
+
+/* iOS Safari / PWA */
+:root{--safe-top:env(safe-area-inset-top,0px);--safe-bottom:env(safe-area-inset-bottom,0px);--safe-left:env(safe-area-inset-left,0px);--safe-right:env(safe-area-inset-right,0px)}
+html,body,#root{min-height:100%;min-height:100dvh}
+body{overflow-x:hidden;padding-left:var(--safe-left);padding-right:var(--safe-right);-webkit-tap-highlight-color:transparent}
+button,a,input,select,textarea{min-height:44px}
+@supports (-webkit-touch-callout:none){input,select,textarea{font-size:16px!important}}
+@media print{
+  body{background:#fff!important;padding:0!important}
+  body *{visibility:hidden!important}
+  #printable-receipt,#printable-receipt *{visibility:visible!important}
+  #printable-receipt{position:absolute!important;inset:0 auto auto 0!important;width:72mm!important;max-width:100%!important;overflow:visible!important;background:#fff!important;color:#000!important;padding:2mm!important;box-shadow:none!important}
+  @page{margin:4mm}
+}
