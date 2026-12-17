@@ -172,6 +172,7 @@ export type ProductCategory =
   | 'Cabelos'
   | 'Acessórios'
   | 'Calçados'
+  | 'Bebidas'
   | 'Outros';
 
 export type ProductType = 
@@ -187,7 +188,26 @@ export type ProductType =
   | 'Sapato Social'
   | 'Bota'
   | 'Chinelo'
+  | 'Cerveja'
+  | 'Refrigerante'
+  | 'Água'
+  | 'Suco'
+  | 'Destilado'
+  | 'Energético'
   | 'Outro';
+
+export interface BeverageConfig {
+  enabled: boolean;
+  unitsPerCase: number;
+  casePrice?: number;
+  coldUnitPrice?: number;
+  coldCasePrice?: number;
+  returnable: boolean;
+  depositValue: number;
+  /** Parte do currentStock (em unidades) que está gelada. */
+  coldStockUnits: number;
+  emptyBottles: number;
+}
 
 export interface Product {
   id: string;
@@ -214,6 +234,7 @@ export interface Product {
   color?: string;
   sizes?: string[];
   stockBySize?: Record<string, number>;
+  beverage?: BeverageConfig;
 }
 
 export interface Supplier {
@@ -283,6 +304,7 @@ export type PaymentMethod =
   | 'PIX'
   | 'DEBITO'
   | 'CREDITO'
+  | 'FIADO'
   | 'OUTROS';
 
 export interface PaymentSplit {
@@ -302,6 +324,14 @@ export interface SaleItem {
   size?: string;
   color?: string;
   model?: string;
+  beverageMode?: 'UNIDADE' | 'CAIXA';
+  temperature?: 'NATURAL' | 'GELADA';
+  unitsPerCase?: number;
+  /** Unidades baixadas do estoque (caixa converte). */
+  stockUnits?: number;
+  returnedEmpties?: number;
+  depositChargedUnits?: number;
+  depositAmount?: number;
 }
 
 export interface Sale {
@@ -327,6 +357,9 @@ export interface Sale {
   storeId?: string;
   customerName?: string;
   customerDocument?: string;
+  delivery?: { type: 'RETIRADA' | 'ENTREGA'; fee: number; address?: string; phone?: string; status: 'PENDENTE' | 'SAIU' | 'ENTREGUE' };
+  credit?: { customerName: string; dueDate?: string; amount: number; paidAmount: number; status: 'ABERTO' | 'PARCIAL' | 'PAGO' };
+  depositTotal?: number;
   items: SaleItem[];
   subtotal: number;
   discountTotal: number;
@@ -442,6 +475,8 @@ export interface StoreSettings {
   maxDiscountPercent?: number;
   /** Logomarca da loja (data URL JPEG otimizada). Sem ela, usa a marca Herculano. */
   logoDataUrl?: string;
+  segment?: 'GERAL' | 'DEPOSITO_BEBIDAS';
+  defaultDeliveryFee?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -484,6 +519,11 @@ export interface CatalogOrderItem {
   unitPrice: number;
   quantity: number;
   total: number;
+  beverageMode?: 'UNIDADE' | 'CAIXA';
+  temperature?: 'NATURAL' | 'GELADA';
+  unitsPerCase?: number;
+  stockUnits?: number;
+  depositAmount?: number;
 }
 
 export type CatalogPaymentOption = 'PIX' | 'PRESENCIAL';
@@ -528,6 +568,10 @@ export interface CatalogOrder {
   customerName: string;
   customerPhone: string;
   notes?: string;
+  fulfillment?: 'RETIRADA' | 'ENTREGA';
+  deliveryAddress?: string;
+  deliveryFee?: number;
+  depositTotal?: number;
   pickupLocationId: string;
   pickupLocationName: string;
   pickupAddress?: string;

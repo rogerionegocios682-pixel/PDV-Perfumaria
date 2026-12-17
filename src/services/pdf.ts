@@ -2,7 +2,7 @@ import { Sale, CashClosing, StoreSettings } from '../types';
 
 const money = (v: number) => `R$ ${v.toFixed(2).replace('.', ',')}`;
 const dt = (iso: string) => `${new Date(iso).toLocaleDateString('pt-BR')} ${new Date(iso).toLocaleTimeString('pt-BR')}`;
-const PAY: Record<string, string> = { DINHEIRO: 'Dinheiro', PIX: 'Pix', DEBITO: 'Cartão de débito', CREDITO: 'Cartão de crédito', OUTROS: 'Outros' };
+const PAY: Record<string, string> = { DINHEIRO: 'Dinheiro', PIX: 'Pix', DEBITO: 'Cartão de débito', CREDITO: 'Cartão de crédito', FIADO: 'Fiado', OUTROS: 'Outros' };
 
 function esc(s: string): string {
   return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../services/db';
+import { normalizeBeverage } from '../services/beverage';
 import { Product, ProductCategory, ProductType, Supplier } from '../types';
 
 const CATEGORIES: ProductCategory[] = [
@@ -28,6 +29,7 @@ const CATEGORIES: ProductCategory[] = [
   'Cabelos',
   'Acessórios',
   'Calçados',
+  'Bebidas',
   'Outros',
 ];
 
@@ -44,6 +46,7 @@ const PRODUCT_TYPES: ProductType[] = [
   'Sapato Social',
   'Bota',
   'Chinelo',
+  'Cerveja','Refrigerante','Água','Suco','Destilado','Energético',
   'Outro',
 ];
 
@@ -210,6 +213,7 @@ export const Products: React.FC = () => {
       color: isShoe ? formData.color?.trim() || '' : undefined,
       sizes: isShoe ? Object.keys(stockBySize) : undefined,
       stockBySize: isShoe ? stockBySize : undefined,
+      beverage: normalizeBeverage(formData.beverage, Number(formData.currentStock) || 0),
     };
 
     db.saveProduct(productToSave);
@@ -609,6 +613,16 @@ export const Products: React.FC = () => {
                   </div>
                 </div>
               )}
+
+              <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5 space-y-3">
+                <label className="flex items-center gap-2 font-bold text-sm"><input type="checkbox" checked={!!formData.beverage?.enabled} onChange={(e)=>setFormData({...formData, category: e.target.checked ? 'Bebidas' : formData.category, beverage:{enabled:e.target.checked,unitsPerCase:formData.beverage?.unitsPerCase||12,casePrice:formData.beverage?.casePrice,coldUnitPrice:formData.beverage?.coldUnitPrice,coldCasePrice:formData.beverage?.coldCasePrice,returnable:!!formData.beverage?.returnable,depositValue:formData.beverage?.depositValue||0,coldStockUnits:formData.beverage?.coldStockUnits||0,emptyBottles:formData.beverage?.emptyBottles||0}})} /> Produto de depósito de bebidas</label>
+                {formData.beverage?.enabled && <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {([['unitsPerCase','Unidades por caixa/engradado'],['casePrice','Preço caixa natural R$'],['coldUnitPrice','Preço unidade gelada R$'],['coldCasePrice','Preço caixa gelada R$'],['depositValue','Caução vasilhame R$'],['coldStockUnits','Estoque gelado (un)'],['emptyBottles','Vazios em estoque']] as const).map(([k,label])=>(
+                    <div key={k}><label className="block font-medium mb-1">{label}</label><input type="number" min="0" step="0.01" value={(formData.beverage as any)?.[k] ?? ''} onChange={(e)=>setFormData({...formData,beverage:{...formData.beverage!,[k]:Number(e.target.value)}})} className="w-full px-2 py-1.5 border rounded-lg bg-white"/></div>))}
+                  <label className="flex items-center gap-2"><input type="checkbox" checked={!!formData.beverage.returnable} onChange={(e)=>setFormData({...formData,beverage:{...formData.beverage!,returnable:e.target.checked}})} /> Vasilhame retornável</label>
+                  <p className="col-span-full text-[11px] text-stone-500">Estoque atual é em unidades. Gelado é parte dele; natural = total − gelado. Preço unidade natural é o Preço Venda acima.</p>
+                </div>}
+              </div>
 
               {/* Supplier */}
               <div>

@@ -18,6 +18,7 @@ import {
   ChevronRight,
   AlertTriangle,
   Store,
+  Beer,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { db } from '../../services/db';
@@ -69,6 +70,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badge: waitingOrders > 0 ? waitingOrders : undefined,
       badgeColor: 'bg-amber-50 text-amber-800 border border-amber-200',
     },
+    ...(db.getSettings().segment === 'DEPOSITO_BEBIDAS' ? [{ id: 'beverage', label: 'Depósito de Bebidas', icon: Beer }] : []),
     { id: 'reports', label: 'Relatórios', icon: BarChart3 },
     { id: 'sellers', label: 'Vendedores', icon: UserCheck },
     { id: 'audit', label: 'Histórico', icon: History },

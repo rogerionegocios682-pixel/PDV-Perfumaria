@@ -11,6 +11,7 @@ export interface MethodTotals {
   DEBITO: number;
   CREDITO: number;
   OUTROS: number;
+  FIADO: number;
   total: number;
 }
 
@@ -24,7 +25,7 @@ export interface ClosingSummary {
   catalogPendingCount: number;
 }
 
-const emptyTotals = (): MethodTotals => ({ DINHEIRO: 0, PIX: 0, DEBITO: 0, CREDITO: 0, OUTROS: 0, total: 0 });
+const emptyTotals = (): MethodTotals => ({ DINHEIRO: 0, PIX: 0, DEBITO: 0, CREDITO: 0, OUTROS: 0, FIADO: 0, total: 0 });
 const round2 = (v: number) => Math.round(v * 100) / 100;
 
 export function isCatalogSale(sale: Sale): boolean {
@@ -38,10 +39,10 @@ export function summarizeClosing(sales: Sale[], orders: CatalogOrder[] = []): Cl
     if (sale.status !== 'CONCLUIDA') continue;
     const bucket = isCatalogSale(sale) ? catalog : pdv;
     for (const payment of sale.payments || []) {
-      const method = (['DINHEIRO', 'PIX', 'DEBITO', 'CREDITO'].includes(payment.method)
+      const method = (['DINHEIRO', 'PIX', 'DEBITO', 'CREDITO', 'FIADO'].includes(payment.method)
         ? payment.method : 'OUTROS') as PaymentMethod;
       bucket[method] = round2(bucket[method] + (Number(payment.amount) || 0));
-      bucket.total = round2(bucket.total + (Number(payment.amount) || 0));
+      if (method !== 'FIADO') bucket.total = round2(bucket.total + (Number(payment.amount) || 0));
     }
   }
   const byMethod = emptyTotals();
