@@ -19,6 +19,7 @@ import { StoreSettings } from '../types';
 import { StoreLogo } from '../components/common/BrandLogo';
 import { LOGO_ACCEPT, processStoreLogoFile } from '../services/storeLogo';
 import { useAuth } from '../context/AuthContext';
+import { escposText, printBluetooth, printUsb, printerSupport, testLines } from '../services/printer';
 
 export const Settings: React.FC = () => {
   const { hasPermission } = useAuth();
@@ -377,6 +378,24 @@ export const Settings: React.FC = () => {
         </div>
       </form>
 
+      <div className="bg-white rounded-2xl border border-stone-200/80 shadow-xs p-6 space-y-4">
+        <div className="font-serif font-bold">Impressoras térmicas</div>
+        <p className="text-xs text-stone-500">58mm ESC/POS, largura útil 48mm, 203dpi, 90mm/s. Bluetooth: Chrome/Edge Android ou computador com HTTPS; iPhone/Safari não suporta Web Bluetooth. Impressora Bluetooth clássica SPP pode exigir app ponte ESC/POS no Android. USB: WebUSB Chrome/Edge. Rede: instale no sistema e use Navegador, ou ponte local porta 9100.</p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          <label>Conexão padrão<select value={settings.printerConnection||'NAVEGADOR'} onChange={e=>setSettings({...settings,printerConnection:e.target.value as any})} className="w-full mt-1 px-3 py-2 border rounded-xl"><option value="BLUETOOTH">Bluetooth ESC/POS</option><option value="USB">USB</option><option value="NAVEGADOR">Navegador / impressora do sistema</option><option value="REDE">Rede (IP)</option></select></label>
+          <label>Papel<select value={settings.printerPaperMm||58} onChange={e=>setSettings({...settings,printerPaperMm:Number(e.target.value) as any})} className="w-full mt-1 px-3 py-2 border rounded-xl"><option value={58}>58mm (48mm útil)</option><option value={80}>80mm</option></select></label>
+          <label>IP da impressora de rede<input value={settings.printerNetworkHost||''} onChange={e=>setSettings({...settings,printerNetworkHost:e.target.value})} placeholder="192.168.1.50" className="w-full mt-1 px-3 py-2 border rounded-xl"/></label>
+          <label>Porta<input type="number" value={settings.printerNetworkPort||9100} onChange={e=>setSettings({...settings,printerNetworkPort:Number(e.target.value)})} className="w-full mt-1 px-3 py-2 border rounded-xl"/></label>
+          <label className="flex gap-2 items-center"><input type="checkbox" checked={!!settings.printerAutoPrint} onChange={e=>setSettings({...settings,printerAutoPrint:e.target.checked})}/> Imprimir cupom automaticamente</label>
+          <div className="text-stone-500">Suporte neste aparelho: Bluetooth {printerSupport().bluetooth?'sim':'não'} · USB {printerSupport().usb?'sim':'não'} · HTTPS {printerSupport().secure?'sim':'não'}</div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={async()=>{try{await printBluetooth(escposText(testLines(settings.storeName),settings.printerPaperMm||58));setSuccessMsg('Teste Bluetooth enviado!');}catch(e:any){setErrorMsg(e.message)}}} className="px-4 py-2 bg-emerald-700 text-white rounded-xl text-xs font-bold">Conectar Bluetooth e testar</button>
+          <button type="button" onClick={async()=>{try{await printUsb(escposText(testLines(settings.storeName),settings.printerPaperMm||58));setSuccessMsg('Teste USB enviado!');}catch(e:any){setErrorMsg(e.message)}}} className="px-4 py-2 bg-stone-900 text-white rounded-xl text-xs font-bold">Conectar USB e testar</button>
+          <button type="button" onClick={()=>window.print()} className="px-4 py-2 bg-white border rounded-xl text-xs font-bold">Testar pelo navegador</button>
+          <button type="button" onClick={()=>{db.saveSettings(settings);setSuccessMsg('Impressora salva!');}} className="px-4 py-2 bg-amber-600 text-white rounded-xl text-xs font-bold">Salvar impressora</button>
+        </div>
+      </div>
       {/* Backup & Factory Reset */}
       <div className="bg-white rounded-2xl border border-stone-200/80 shadow-xs p-6 space-y-4">
         <div className="flex items-center space-x-2 pb-3 border-b border-stone-100 text-stone-900 font-serif font-bold text-base">
