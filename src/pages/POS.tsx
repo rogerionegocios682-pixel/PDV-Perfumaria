@@ -63,6 +63,11 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
   const [segment, setSegment] = useState<'TODOS' | 'PERFUMARIA' | 'CALCADOS' | 'BEBIDAS'>('TODOS');
   const [selectedSizes, setSelectedSizes] = useState<Record<string, string>>({});
   const [barcodeInput, setBarcodeInput] = useState('');
+  const [quant, setQuant] = useState(1);
+  const [pinMode, setPinMode] = useState(false);
+  const [shortcuts, setShortcuts] = useState<string[]>(()=>{try{return JSON.parse(localStorage.getItem('pdv-atalhos')||'[]')}catch{return[]}});
+  const discountRef = useRef<HTMLInputElement>(null);
+  const feeRef = useRef<HTMLInputElement>(null);
   const barcodeInputRef = useRef<HTMLInputElement>(null);
 
   // Cart
@@ -133,11 +138,12 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
           (p.color || '').toLowerCase().includes(q) ||
           p.category.toLowerCase().includes(q)
       )
+      .sort((a,b)=>(shortcuts.includes(b.id)?1:0)-(shortcuts.includes(a.id)?1:0))
       .slice(0, 24);
-  }, [searchQuery, products, segment]);
+  }, [searchQuery, products, segment, shortcuts]);
 
   // Add product to cart
-  const addToCart = (product: Product) => {
+  const addOneToCart = (product: Product) => {
     const isShoe = product.category === 'Calçados';
     const size = isShoe
       ? selectedSizes[product.id] || (product.sizes || []).find((sz) => (product.stockBySize?.[sz] || 0) > 0)
@@ -190,6 +196,11 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
     });
   };
 
+  const addToCart = (product: Product) => {
+    if (pinMode) { setShortcuts(prev=>{const next=prev.includes(product.id)?prev.filter(id=>id!==product.id):[...prev,product.id]; localStorage.setItem('pdv-atalhos',JSON.stringify(next)); return next;}); setPinMode(false); return; }
+    for(let i=0;i<Math.max(1,quant);i++) addOneToCart(product);
+    setQuant(1);
+  };
   // Handle Barcode Scan / Enter
   const handleBarcodeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -248,6 +259,14 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
     setIsCheckoutModalOpen(true);
   };
 
+  useEffect(()=>{
+    const onKey=(e:KeyboardEvent)=>{
+      if(e.key==='F2'){e.preventDefault(); handleOpenCheckout();}
+      if(e.key==='F3'){e.preventDefault(); discountRef.current?.focus(); discountRef.current?.select();}
+      if(e.key==='F9'){e.preventDefault(); setDeliveryType(prev=>prev==='ENTREGA'?'RETIRADA':'ENTREGA'); setTimeout(()=>feeRef.current?.focus(),50);}
+    };
+    window.addEventListener('keydown',onKey); return ()=>window.removeEventListener('keydown',onKey);
+  });
   // Add a new split payment row
   const addSplitRow = (method: PaymentMethod = 'DINHEIRO') => {
     const currentSum = paymentSplits.reduce((acc, p) => acc + p.amount, 0);
@@ -350,7 +369,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
   }
 
   return (
-    <div className="space-y-4 pb-12">
+    <div className="space-y-4 pb-6 -m-4 sm:-m-6 p-4 sm:p-6 min-h-screen bg-[#2e7d4f] rounded-[28px]">
       {/* Toast Alert */}
       {errorMessage && (
         <div className="fixed top-20 right-4 z-50 bg-rose-600 text-white px-4 py-3 rounded-xl shadow-2xl flex items-center space-x-2 animate-bounce">
@@ -360,15 +379,15 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
       )}
 
       {/* POS Top Bar */}
-      <div className="bg-white rounded-2xl p-4 border border-stone-200/80 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
+      <div className="bg-transparent p-1 flex flex-col md:flex-row items-center justify-between gap-3">
         <div className="flex items-center space-x-3">
           <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center font-bold">
             <ShoppingCart className="w-4 h-4" />
           </div>
           <div>
-            <h1 className="font-serif font-bold text-base sm:text-lg text-stone-900 leading-tight">Frente de Caixa (PDV)</h1>
+            <h1 className="font-serif font-bold text-base sm:text-lg text-white leading-tight">Frente de Caixa (PDV)</h1>
             <div className="text-xs text-stone-500 flex items-center space-x-2 mt-0.5">
-              <span>Operador: <strong className="text-stone-700 font-semibold">{currentUser.name}</strong></span>
+              <span className="text-emerald-50">Operador: <strong className="text-white font-semibold">{currentUser.name}</strong></span>
               <span>•</span>
               <span className="inline-flex items-center space-x-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
@@ -437,21 +456,21 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
         {/* Left Column: Product Search & Visual Cards */}
         <div className="lg:col-span-7 space-y-4">
           {/* Search box */}
-          <div className="relative">
-            <Search className="w-4 h-4 absolute left-3.5 top-3 text-stone-400" />
+          <div className="flex gap-3"><div className="relative flex-1">
+            <Search className="w-5 h-5 absolute left-4 top-3.5 text-stone-700" />
             <input
               type="text"
               placeholder="Buscar perfume, sapato, marca, modelo, cor ou código..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 bg-white border border-stone-200/80 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-1 focus:ring-amber-500 shadow-xs"
+              className="w-full pl-11 pr-4 py-3 bg-white border-2 border-stone-900 rounded-full text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200 shadow"
             />
-          </div>
-
-          <div className="flex gap-2">
+          </div><label className="bg-white rounded-full px-5 py-3 font-semibold flex items-center gap-2 shrink-0">Quant: <input type="number" min="1" max="999" value={quant} onChange={e=>setQuant(Math.max(1,Number(e.target.value)||1))} className="w-12 outline-none text-center"/></label></div>
+          <div className="text-white font-semibold text-lg">Meus atalhos <span className="text-emerald-100 text-sm">⌄ {shortcuts.length?`(${shortcuts.length} fixados)`:'(toque em Criar atalho e escolha um produto)'}</span></div>
+          <div className="flex gap-2 flex-wrap">
             {([['TODOS', 'Tudo'], ['PERFUMARIA', 'Perfumaria'], ['CALCADOS', 'Calçados'], ['BEBIDAS', 'Bebidas']] as const).map(([value, label]) => (
               <button key={value} onClick={() => setSegment(value)}
-                className={`rounded-full px-4 py-2 text-sm font-semibold border ${segment === value ? 'bg-[#8a4b2a] text-white border-[#8a4b2a]' : 'bg-white text-stone-700 border-stone-300'}`}>
+                className={`rounded-full px-4 py-2 text-sm font-semibold border ${segment === value ? 'bg-emerald-950 text-white border-emerald-950' : 'bg-white/95 text-stone-700 border-white'}`}>
                 {label}
               </button>
             ))}
@@ -469,11 +488,11 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                 <div
                   key={p.id}
                   onClick={() => addToCart(p)}
-                  className={`bg-white rounded-2xl border p-3 flex flex-col justify-between cursor-pointer transition-all hover:shadow-xs group ${
+                  className={`relative bg-white rounded-2xl border p-4 min-h-32 flex flex-col justify-between cursor-pointer transition-all hover:shadow-xl hover:-translate-y-0.5 group ${
                     inStock ? 'border-stone-200/80 hover:border-amber-400' : 'border-rose-200/70 opacity-60'
                   }`}
                 >
-                  <div className="relative aspect-square w-full rounded-xl overflow-hidden bg-stone-50 mb-2 border border-stone-100">
+                  <div className="absolute left-3 top-3 w-16 h-16 rounded-xl overflow-hidden bg-stone-50 border border-stone-100">
                     {p.imageUrl ? (
                       <img
                         src={p.imageUrl}
@@ -491,11 +510,11 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                   </div>
 
                   <div>
-                    <div className="text-[10px] font-bold text-amber-700 uppercase tracking-wider truncate">{p.brand}</div>
-                    <div className="font-semibold text-stone-900 text-xs line-clamp-2 leading-tight h-8 mb-1">
+                    <div className="pl-20 text-[10px] font-bold text-emerald-700 uppercase tracking-wider truncate">{p.brand}{shortcuts.includes(p.id)?" ★ atalho":""}</div>
+                    <div className="pl-20 font-bold text-stone-900 text-base line-clamp-2 leading-tight min-h-8 mb-1">
                       {p.name}
                     </div>
-                    <div className="text-[11px] text-stone-500 truncate mb-2">{p.category === 'Calçados' ? [p.model, p.color].filter(Boolean).join(' · ') : p.fragrance}</div>
+                    <div className="pl-20 text-[11px] text-stone-500 truncate mb-2">{p.category === 'Calçados' ? [p.model, p.color].filter(Boolean).join(' · ') : p.fragrance}</div>
                     {p.category === 'Calçados' && p.sizes && (
                       <div className="mb-2 flex flex-wrap gap-1" onClick={(e) => e.stopPropagation()}>
                         {p.sizes.map((sz) => {
@@ -514,7 +533,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
 
                   <div className="flex items-center justify-between pt-2 border-t border-stone-100">
                     <div>
-                      <div className="font-bold text-stone-900 text-sm font-mono">R$ {p.salePrice.toFixed(2)}</div>
+                      <div className="font-bold text-stone-600 text-lg text-right">R$ {(p.beverage?.enabled?beveragePrice(p,bevMode,bevTemp):p.salePrice).toFixed(2).replace(".",",")}</div>
                       <div className={`text-[10px] ${p.currentStock <= p.minStock ? 'text-rose-600 font-semibold' : 'text-stone-400'}`}>
                         {inStock ? (p.beverage?.enabled ? `${coldStock(p)} gelada · ${naturalStock(p)} natural` : `${p.currentStock} ${p.unit}`) : 'Esgotado'}
                       </div>
@@ -530,15 +549,15 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
               );
             })}
           </div>
+        <button onClick={()=>setPinMode(v=>!v)} className={`w-full sm:w-72 py-8 rounded-2xl text-white font-semibold text-lg ${pinMode?'bg-amber-600':'bg-emerald-900/70 hover:bg-emerald-950'}`}>{pinMode?'Toque num produto para fixar/remover':'Criar atalho'}</button>
         </div>
-
         {/* Right Column: Active Cart & Checkout */}
-        <div className="lg:col-span-5 bg-white rounded-2xl border border-stone-200/80 shadow-xs flex flex-col h-[660px]">
+        <div className="lg:col-span-5 bg-white rounded-[24px] shadow-2xl flex flex-col min-h-[660px] lg:sticky lg:top-4">
           {/* Cart Header */}
           <div className="p-4 border-b border-stone-100 flex items-center justify-between bg-stone-50/50 rounded-t-2xl">
             <div className="flex items-center space-x-2">
               <ShoppingCart className="w-4 h-4 text-amber-600" />
-              <span className="font-semibold text-stone-800 text-sm">Itens da Venda</span>
+              <span className="font-bold text-stone-900 text-2xl">{cart.length} {cart.length===1?"item":"itens"}</span><span className="block text-xs text-stone-600">Quantidade: {cart.reduce((a,b)=>a+b.quantity,0)}</span>
               <span className="bg-amber-100 text-amber-800 text-xs px-2 py-0.5 rounded-full font-semibold">
                 {cart.reduce((a, b) => a + b.quantity, 0)}
               </span>
@@ -643,9 +662,9 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
               </div>
             )}
 
-            {(isBeverageStore || cart.some(i=>i.beverageMode)) && <div className="grid grid-cols-2 gap-2 text-xs">
+            {<div className="grid grid-cols-2 gap-2 text-xs">
               <select value={deliveryType} onChange={(e)=>setDeliveryType(e.target.value as any)} className="px-2 py-1.5 bg-white border rounded-lg"><option value="RETIRADA">Retirada</option><option value="ENTREGA">Entrega</option></select>
-              <input type="number" min="0" step="0.01" disabled={deliveryType!=='ENTREGA'} value={deliveryFee} onChange={(e)=>setDeliveryFee(Number(e.target.value))} placeholder="Taxa entrega" className="px-2 py-1.5 bg-white border rounded-lg"/>
+              <input type="number" min="0" step="0.01" disabled={deliveryType!=='ENTREGA'} value={deliveryFee} onChange={(e)=>setDeliveryFee(Number(e.target.value))} ref={feeRef} placeholder="Frete (F9)" className="px-2 py-1.5 bg-white border rounded-lg"/>
               {deliveryType==='ENTREGA' && <input value={deliveryAddress} onChange={(e)=>setDeliveryAddress(e.target.value)} placeholder="Endereço de entrega" className="col-span-2 px-2 py-1.5 bg-white border rounded-lg"/>}
               <label className="col-span-2 flex items-center gap-2">Vencimento fiado (se pagar no fiado)<input type="date" value={creditDueDate} onChange={(e)=>setCreditDueDate(e.target.value)} className="px-2 py-1 bg-white border rounded-lg"/></label>
             </div>}
@@ -653,7 +672,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
             <div className="flex items-center justify-between text-xs text-stone-600 pt-0.5">
               <span className="flex items-center space-x-1">
                 <Tag className="w-3.5 h-3.5 text-amber-600" />
-                <span>Desconto Total (R$):</span>
+                <span>Desconto (F3) (R$):</span>
                 {!canApplyDiscount && (
                   <span className="text-[10px] text-rose-500 font-semibold">(Bloqueado)</span>
                 )}
@@ -668,6 +687,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                 disabled={!canApplyDiscount}
                 value={globalDiscount || ''}
                 onChange={(e) => setGlobalDiscount(Math.max(0, Number(e.target.value)))}
+                ref={discountRef}
                 placeholder={canApplyDiscount ? '0.00' : 'Bloqueado'}
                 className={`w-24 text-right px-2 py-1 rounded-lg font-mono text-xs focus:outline-none ${
                   canApplyDiscount
@@ -680,7 +700,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
             {/* Subtotal & Total */}
             <div className="space-y-1 text-xs border-t border-stone-200/60 pt-2">
               <div className="flex justify-between text-stone-500">
-                <span>Subtotal:</span>
+                <span>{cart.length} itens · Subtotal:</span>
                 <span className="font-mono">R$ {subtotal.toFixed(2)}</span>
               </div>
               {globalDiscount > 0 && (
@@ -691,7 +711,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
               )}
               <div className="flex justify-between items-baseline pt-1">
                 <span className="font-semibold text-xs text-stone-700 uppercase tracking-wider">Total a Pagar</span>
-                <span className="text-2xl font-bold font-mono text-stone-900">R$ {total.toFixed(2)}</span>
+                <span className="text-4xl font-black text-stone-900">Total: R$ {total.toFixed(2).replace(".",",")}</span>
               </div>
             </div>
 
@@ -699,10 +719,10 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
             <button
               onClick={handleOpenCheckout}
               disabled={cart.length === 0}
-              className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] disabled:bg-stone-200 disabled:text-stone-400 disabled:cursor-not-allowed text-white font-bold text-sm sm:text-base rounded-xl shadow-sm transition-all flex items-center justify-center space-x-2 tracking-wide"
+              className="w-full py-4 bg-emerald-700 hover:bg-emerald-700 active:scale-[0.99] disabled:bg-stone-200 disabled:text-stone-400 disabled:cursor-not-allowed text-white font-bold text-sm sm:text-base rounded-xl shadow-sm transition-all flex items-center justify-center space-x-2 tracking-wide"
             >
               <CheckCircle2 className="w-5 h-5 shrink-0" />
-              <span>FINALIZAR VENDA (F8)</span>
+              <span>PAGAR - F2</span>
             </button>
           </div>
         </div>
