@@ -369,7 +369,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
   }
 
   return (
-    <div className="space-y-4 pb-6 -m-4 sm:-m-6 p-4 sm:p-6 min-h-screen bg-[#2e7d4f] rounded-[28px]">
+    <div className="space-y-4 pb-6 -m-4 sm:-m-6 p-4 sm:p-6 min-h-dvh bg-[#2e7d4f] rounded-[28px]">
       {/* Toast Alert */}
       {errorMessage && (
         <div className="fixed top-20 right-4 z-50 bg-rose-600 text-white px-4 py-3 rounded-xl shadow-2xl flex items-center space-x-2 animate-bounce">
@@ -481,7 +481,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
             {(['NATURAL','GELADA'] as const).map(t=><button key={t} onClick={()=>setBevTemp(t)} className={`px-3 py-1.5 rounded-full text-xs font-bold ${bevTemp===t?'bg-sky-600 text-white':'bg-white'}`}>{t==='GELADA'?'Gelada':'Natural'}</button>)}
           </div>}
           {/* Products Grid */}
-          <div className="grid grid-cols-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3 max-h-[55vh] md:max-h-[calc(100vh-260px)] overflow-y-auto pr-1">
+          <div className="grid grid-cols-1 min-[380px]:grid-cols-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3 max-h-[55dvh] md:max-h-[calc(100dvh-260px)] overflow-y-auto pr-1">
             {filteredProducts.map((p) => {
               const inStock = p.currentStock > 0;
               return (
@@ -552,7 +552,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
         <button onClick={()=>setPinMode(v=>!v)} className={`w-full sm:w-72 py-8 rounded-2xl text-white font-semibold text-lg ${pinMode?'bg-amber-600':'bg-emerald-900/70 hover:bg-emerald-950'}`}>{pinMode?'Toque num produto para fixar/remover':'Criar atalho'}</button>
         </div>
         {/* Right Column: Active Cart & Checkout */}
-        <div className="md:col-span-5 xl:col-span-5 bg-white rounded-[24px] shadow-2xl flex flex-col min-h-[520px] md:min-h-[calc(100vh-150px)] md:sticky md:top-4">
+        <div className="md:col-span-5 xl:col-span-5 bg-white rounded-[24px] shadow-2xl flex flex-col min-h-0 md:min-h-[calc(100dvh-150px)] md:sticky md:top-4">
           {/* Cart Header */}
           <div className="p-4 border-b border-stone-100 flex items-center justify-between bg-stone-50/50 rounded-t-2xl">
             <div className="flex items-center space-x-2">
