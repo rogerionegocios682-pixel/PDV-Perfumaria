@@ -452,9 +452,9 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
       </div>
 
       {/* Main Grid: Catalog Left (60%), Cart Right (40%) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-12 xl:grid-cols-12 gap-4 xl:gap-5">
         {/* Left Column: Product Search & Visual Cards */}
-        <div className="lg:col-span-7 space-y-4">
+        <div className="md:col-span-7 xl:col-span-7 space-y-4 min-w-0">
           {/* Search box */}
           <div className="flex gap-3"><div className="relative flex-1">
             <Search className="w-5 h-5 absolute left-4 top-3.5 text-stone-700" />
@@ -481,7 +481,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
             {(['NATURAL','GELADA'] as const).map(t=><button key={t} onClick={()=>setBevTemp(t)} className={`px-3 py-1.5 rounded-full text-xs font-bold ${bevTemp===t?'bg-sky-600 text-white':'bg-white'}`}>{t==='GELADA'?'Gelada':'Natural'}</button>)}
           </div>}
           {/* Products Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[600px] overflow-y-auto pr-1">
+          <div className="grid grid-cols-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3 max-h-[55vh] md:max-h-[calc(100vh-260px)] overflow-y-auto pr-1">
             {filteredProducts.map((p) => {
               const inStock = p.currentStock > 0;
               return (
@@ -552,7 +552,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
         <button onClick={()=>setPinMode(v=>!v)} className={`w-full sm:w-72 py-8 rounded-2xl text-white font-semibold text-lg ${pinMode?'bg-amber-600':'bg-emerald-900/70 hover:bg-emerald-950'}`}>{pinMode?'Toque num produto para fixar/remover':'Criar atalho'}</button>
         </div>
         {/* Right Column: Active Cart & Checkout */}
-        <div className="lg:col-span-5 bg-white rounded-[24px] shadow-2xl flex flex-col min-h-[660px] lg:sticky lg:top-4">
+        <div className="md:col-span-5 xl:col-span-5 bg-white rounded-[24px] shadow-2xl flex flex-col min-h-[520px] md:min-h-[calc(100vh-150px)] md:sticky md:top-4">
           {/* Cart Header */}
           <div className="p-4 border-b border-stone-100 flex items-center justify-between bg-stone-50/50 rounded-t-2xl">
             <div className="flex items-center space-x-2">
@@ -711,7 +711,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
               )}
               <div className="flex justify-between items-baseline pt-1">
                 <span className="font-semibold text-xs text-stone-700 uppercase tracking-wider">Total a Pagar</span>
-                <span className="text-4xl font-black text-stone-900">Total: R$ {total.toFixed(2).replace(".",",")}</span>
+                <span className="text-2xl sm:text-3xl xl:text-4xl font-black whitespace-nowrap text-stone-900">Total: R$ {total.toFixed(2).replace(".",",")}</span>
               </div>
             </div>
 

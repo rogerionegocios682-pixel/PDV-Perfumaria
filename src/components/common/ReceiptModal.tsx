@@ -4,6 +4,7 @@ import { Sale, StoreSettings } from '../../types';
 import { db } from '../../services/db';
 import { downloadSalePdf } from '../../services/pdf';
 import { StoreLogo } from './BrandLogo';
+import { escposText, printConfigured, saleLines } from '../../services/printer';
 
 interface ReceiptModalProps {
   sale: Sale | null;
@@ -16,7 +17,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClos
 
   const settings: StoreSettings = db.getSettings();
 
-  const handlePrint = () => window.print();
+  const handlePrint = async () => { try { await printConfigured(escposText(saleLines(sale, settings), settings.printerPaperMm || 58), {connection: settings.printerConnection || 'NAVEGADOR', paperMm: settings.printerPaperMm || 58, networkHost: settings.printerNetworkHost, networkPort: settings.printerNetworkPort}); } catch(e:any){ alert(e?.message || 'Não foi possível imprimir. Use o botão PDF ou configure em Configurações > Impressoras.'); } };
   const handlePdf = () => downloadSalePdf(sale, settings);
 
   return (
