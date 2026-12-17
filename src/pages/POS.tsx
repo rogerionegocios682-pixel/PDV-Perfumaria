@@ -369,7 +369,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
   }
 
   return (
-    <div className="space-y-4 pb-6 -m-4 sm:-m-6 p-4 sm:p-6 min-h-dvh bg-[#2e7d4f] rounded-[28px]">
+    <div className="space-y-4 pb-6 -m-4 sm:-m-6 p-3 sm:p-5 min-h-dvh bg-[#f6f4ef] rounded-[24px] text-stone-900 overflow-x-hidden">
       {/* Toast Alert */}
       {errorMessage && (
         <div className="fixed top-20 right-4 z-50 bg-rose-600 text-white px-4 py-3 rounded-xl shadow-2xl flex items-center space-x-2 animate-bounce">
@@ -385,9 +385,9 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
             <ShoppingCart className="w-4 h-4" />
           </div>
           <div>
-            <h1 className="font-serif font-bold text-base sm:text-lg text-white leading-tight">Frente de Caixa (PDV)</h1>
+            <h1 className="font-serif font-bold text-base sm:text-xl text-stone-900 leading-tight">Frente de Caixa (PDV)</h1>
             <div className="text-xs text-stone-500 flex items-center space-x-2 mt-0.5">
-              <span className="text-emerald-50">Operador: <strong className="text-white font-semibold">{currentUser.name}</strong></span>
+              <span className="text-stone-500">Operador: <strong className="text-stone-900 font-semibold">{currentUser.name}</strong></span>
               <span>•</span>
               <span className="inline-flex items-center space-x-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
@@ -463,14 +463,14 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
               placeholder="Buscar perfume, sapato, marca, modelo, cor ou código..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-11 pr-4 py-3 bg-white border-2 border-stone-900 rounded-full text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200 shadow"
+              className="w-full pl-11 pr-4 py-3 bg-white border-2 border-stone-900 rounded-full text-sm focus:outline-none focus:ring-2 focus:ring-amber-200 shadow-sm border-stone-200"
             />
           </div><label className="bg-white rounded-full px-5 py-3 font-semibold flex items-center gap-2 shrink-0">Quant: <input type="number" min="1" max="999" value={quant} onChange={e=>setQuant(Math.max(1,Number(e.target.value)||1))} className="w-12 outline-none text-center"/></label></div>
-          <div className="text-white font-semibold text-lg">Meus atalhos <span className="text-emerald-100 text-sm">⌄ {shortcuts.length?`(${shortcuts.length} fixados)`:'(toque em Criar atalho e escolha um produto)'}</span></div>
+          <div className="text-stone-900 font-bold text-lg">Meus atalhos <span className="text-stone-500 text-sm font-normal">⌄ {shortcuts.length?`(${shortcuts.length} fixados)`:'(toque em Criar atalho e escolha um produto)'}</span></div>
           <div className="flex gap-2 flex-wrap">
             {([['TODOS', 'Tudo'], ['PERFUMARIA', 'Perfumaria'], ['CALCADOS', 'Calçados'], ['BEBIDAS', 'Bebidas']] as const).map(([value, label]) => (
               <button key={value} onClick={() => setSegment(value)}
-                className={`rounded-full px-4 py-2 text-sm font-semibold border ${segment === value ? 'bg-emerald-950 text-white border-emerald-950' : 'bg-white/95 text-stone-700 border-white'}`}>
+                className={`rounded-full px-4 py-2 text-sm font-semibold border ${segment === value ? 'bg-stone-900 text-white border-stone-900' : 'bg-white text-stone-700 border-stone-200 hover:border-stone-400'}`}>
                 {label}
               </button>
             ))}
@@ -481,18 +481,18 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
             {(['NATURAL','GELADA'] as const).map(t=><button key={t} onClick={()=>setBevTemp(t)} className={`px-3 py-1.5 rounded-full text-xs font-bold ${bevTemp===t?'bg-sky-600 text-white':'bg-white'}`}>{t==='GELADA'?'Gelada':'Natural'}</button>)}
           </div>}
           {/* Products Grid */}
-          <div className="grid grid-cols-1 min-[380px]:grid-cols-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3 max-h-[55dvh] md:max-h-[calc(100dvh-260px)] overflow-y-auto pr-1">
+          <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-2 xl:grid-cols-3 gap-3 max-h-[55dvh] md:max-h-[calc(100dvh-260px)] overflow-y-auto pr-1">
             {filteredProducts.map((p) => {
               const inStock = p.currentStock > 0;
               return (
                 <div
                   key={p.id}
                   onClick={() => addToCart(p)}
-                  className={`relative bg-white rounded-2xl border p-4 min-h-32 flex flex-col justify-between cursor-pointer transition-all hover:shadow-xl hover:-translate-y-0.5 group ${
+                  className={`relative bg-white rounded-2xl border p-3 flex flex-col cursor-pointer transition-all hover:shadow-lg hover:-translate-y-0.5 group overflow-hidden ${
                     inStock ? 'border-stone-200/80 hover:border-amber-400' : 'border-rose-200/70 opacity-60'
                   }`}
                 >
-                  <div className="absolute left-3 top-3 w-16 h-16 rounded-xl overflow-hidden bg-stone-50 border border-stone-100">
+                  <div className="relative w-full h-28 sm:h-32 rounded-xl overflow-hidden bg-stone-50 border border-stone-100 shrink-0">
                     {p.imageUrl ? (
                       <img
                         src={p.imageUrl}
@@ -510,13 +510,13 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                   </div>
 
                   <div>
-                    <div className="pl-20 text-[10px] font-bold text-emerald-700 uppercase tracking-wider truncate">{p.brand}{shortcuts.includes(p.id)?" ★ atalho":""}</div>
-                    <div className="pl-20 font-bold text-stone-900 text-base line-clamp-2 leading-tight min-h-8 mb-1">
+                    <div className="mt-3 text-[11px] font-bold text-amber-700 uppercase tracking-wider break-words">{p.brand}{shortcuts.includes(p.id)?" ★ atalho":""}</div>
+                    <div className="font-bold text-stone-900 text-[15px] leading-snug break-words mt-0.5">
                       {p.name}
                     </div>
-                    <div className="pl-20 text-[11px] text-stone-500 truncate mb-2">{p.category === 'Calçados' ? [p.model, p.color].filter(Boolean).join(' · ') : p.fragrance}</div>
+                    <div className="text-xs text-stone-500 break-words mb-2 mt-0.5">{p.category === 'Calçados' ? [p.model, p.color].filter(Boolean).join(' · ') : p.fragrance}</div>
                     {p.category === 'Calçados' && p.sizes && (
-                      <div className="mb-2 flex flex-wrap gap-1" onClick={(e) => e.stopPropagation()}>
+                      <div className="mb-2 flex flex-wrap gap-1 max-h-16 overflow-y-auto" onClick={(e) => e.stopPropagation()}>
                         {p.sizes.map((sz) => {
                           const qty = p.stockBySize?.[sz] || 0;
                           const active = (selectedSizes[p.id] || p.sizes!.find((x) => (p.stockBySize?.[x] || 0) > 0)) === sz;
@@ -531,9 +531,9 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between pt-2 border-t border-stone-100">
+                  <div className="flex items-end justify-between gap-2 pt-2 mt-auto border-t border-stone-100">
                     <div>
-                      <div className="font-bold text-stone-600 text-lg text-right">R$ {(p.beverage?.enabled?beveragePrice(p,bevMode,bevTemp):p.salePrice).toFixed(2).replace(".",",")}</div>
+                      <div className="font-extrabold text-stone-900 text-xl whitespace-nowrap">R$ {(p.beverage?.enabled?beveragePrice(p,bevMode,bevTemp):p.salePrice).toFixed(2).replace(".",",")}</div>
                       <div className={`text-[10px] ${p.currentStock <= p.minStock ? 'text-rose-600 font-semibold' : 'text-stone-400'}`}>
                         {inStock ? (p.beverage?.enabled ? `${coldStock(p)} gelada · ${naturalStock(p)} natural` : `${p.currentStock} ${p.unit}`) : 'Esgotado'}
                       </div>
@@ -549,10 +549,10 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
               );
             })}
           </div>
-        <button onClick={()=>setPinMode(v=>!v)} className={`w-full sm:w-72 py-8 rounded-2xl text-white font-semibold text-lg ${pinMode?'bg-amber-600':'bg-emerald-900/70 hover:bg-emerald-950'}`}>{pinMode?'Toque num produto para fixar/remover':'Criar atalho'}</button>
+        <button onClick={()=>setPinMode(v=>!v)} className={`w-full sm:w-72 py-4 rounded-2xl text-white font-semibold text-lg ${pinMode?'bg-amber-600':'bg-stone-900 hover:bg-stone-800'}`}>{pinMode?'Toque num produto para fixar/remover':'Criar atalho'}</button>
         </div>
         {/* Right Column: Active Cart & Checkout */}
-        <div className="md:col-span-5 xl:col-span-5 bg-white rounded-[24px] shadow-2xl flex flex-col min-h-0 md:min-h-[calc(100dvh-150px)] md:sticky md:top-4">
+        <div className="md:col-span-5 xl:col-span-5 min-w-0 bg-white rounded-[24px] shadow-sm border border-stone-200 flex flex-col min-h-0 md:min-h-[calc(100dvh-150px)] md:sticky md:top-4">
           {/* Cart Header */}
           <div className="p-4 border-b border-stone-100 flex items-center justify-between bg-stone-50/50 rounded-t-2xl">
             <div className="flex items-center space-x-2">
@@ -634,20 +634,20 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
           {/* Cart Footer: Discount & Totals */}
           <div className="p-4 border-t border-stone-100 bg-stone-50/50 rounded-b-2xl space-y-3">
             {/* Customer Identification (Optional) */}
-            <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs [&>*]:min-w-0">
               <input
                 type="text"
                 placeholder="Cliente (opcional)"
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
-                className="px-2.5 py-1.5 bg-white border border-stone-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
+                className="min-w-0 w-full px-2.5 py-2 bg-white border border-stone-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
               />
               <input
                 type="text"
                 placeholder="CPF (opcional)"
                 value={customerDocument}
                 onChange={(e) => setCustomerDocument(e.target.value)}
-                className="px-2.5 py-1.5 bg-white border border-stone-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
+                className="min-w-0 w-full px-2.5 py-2 bg-white border border-stone-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
               />
             </div>
 
@@ -662,11 +662,11 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
               </div>
             )}
 
-            {<div className="grid grid-cols-2 gap-2 text-xs">
+            {<div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs [&>*]:min-w-0">
               <select value={deliveryType} onChange={(e)=>setDeliveryType(e.target.value as any)} className="px-2 py-1.5 bg-white border rounded-lg"><option value="RETIRADA">Retirada</option><option value="ENTREGA">Entrega</option></select>
               <input type="number" min="0" step="0.01" disabled={deliveryType!=='ENTREGA'} value={deliveryFee} onChange={(e)=>setDeliveryFee(Number(e.target.value))} ref={feeRef} placeholder="Frete (F9)" className="px-2 py-1.5 bg-white border rounded-lg"/>
-              {deliveryType==='ENTREGA' && <input value={deliveryAddress} onChange={(e)=>setDeliveryAddress(e.target.value)} placeholder="Endereço de entrega" className="col-span-2 px-2 py-1.5 bg-white border rounded-lg"/>}
-              <label className="col-span-2 flex items-center gap-2">Vencimento fiado (se pagar no fiado)<input type="date" value={creditDueDate} onChange={(e)=>setCreditDueDate(e.target.value)} className="px-2 py-1 bg-white border rounded-lg"/></label>
+              {deliveryType==='ENTREGA' && <input value={deliveryAddress} onChange={(e)=>setDeliveryAddress(e.target.value)} placeholder="Endereço de entrega" className="sm:col-span-2 px-2 py-1.5 bg-white border rounded-lg"/>}
+              <label className="sm:col-span-2 flex flex-wrap items-center gap-2">Vencimento fiado (se pagar no fiado)<input type="date" value={creditDueDate} onChange={(e)=>setCreditDueDate(e.target.value)} className="px-2 py-1 bg-white border rounded-lg"/></label>
             </div>}
             {/* Discount Input */}
             <div className="flex items-center justify-between text-xs text-stone-600 pt-0.5">
@@ -711,7 +711,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
               )}
               <div className="flex justify-between items-baseline pt-1">
                 <span className="font-semibold text-xs text-stone-700 uppercase tracking-wider">Total a Pagar</span>
-                <span className="text-2xl sm:text-3xl xl:text-4xl font-black whitespace-nowrap text-stone-900">Total: R$ {total.toFixed(2).replace(".",",")}</span>
+                <span className="text-2xl xl:text-3xl font-black whitespace-nowrap text-stone-900"> R$ {total.toFixed(2).replace(".",",")}</span>
               </div>
             </div>
 
@@ -719,7 +719,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
             <button
               onClick={handleOpenCheckout}
               disabled={cart.length === 0}
-              className="w-full py-4 bg-emerald-700 hover:bg-emerald-700 active:scale-[0.99] disabled:bg-stone-200 disabled:text-stone-400 disabled:cursor-not-allowed text-white font-bold text-sm sm:text-base rounded-xl shadow-sm transition-all flex items-center justify-center space-x-2 tracking-wide"
+              className="w-full py-4 bg-stone-900 hover:bg-stone-800 active:scale-[0.99] disabled:bg-stone-200 disabled:text-stone-400 disabled:cursor-not-allowed text-white font-bold text-sm sm:text-base rounded-xl shadow-sm transition-all flex items-center justify-center space-x-2 tracking-wide"
             >
               <CheckCircle2 className="w-5 h-5 shrink-0" />
               <span>PAGAR - F2</span>
@@ -889,7 +889,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                   type="button"
                   onClick={handleConfirmSale}
                   disabled={Math.abs(remainingOrChange) > 0.05}
-                  className="w-2/3 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-stone-200 disabled:text-stone-400 text-white font-semibold text-xs sm:text-sm rounded-xl shadow-xs transition-all flex items-center justify-center space-x-2"
+                  className="w-2/3 py-3 bg-stone-900 hover:bg-stone-800 disabled:bg-stone-200 disabled:text-stone-400 text-white font-semibold text-xs sm:text-sm rounded-xl shadow-xs transition-all flex items-center justify-center space-x-2"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   <span>Confirmar venda e gerar PDF</span>
