@@ -235,6 +235,50 @@ export interface Product {
   sizes?: string[];
   stockBySize?: Record<string, number>;
   beverage?: BeverageConfig;
+  /** Tributário do produto (NFC-e/NF-e). Sem preenchimento automático. */
+  fiscal?: ProductFiscal;
+}
+
+export interface ProductFiscal {
+  ncm: string; cest?: string; cfop: string;
+  csosn?: string; cstIcms?: string; origem: number;
+  unidadeComercial: string;
+  aliquotaIcms?: number; cstPis?: string; aliquotaPis?: number;
+  cstCofins?: string; aliquotaCofins?: number;
+  informacoesAdicionais?: string;
+}
+
+export type FiscalStatus = 'PENDENTE' | 'AUTORIZADA' | 'REJEITADA' | 'CANCELADA' | 'CONTINGENCIA' | 'DENEGADA';
+export const FISCAL_STATUS_LABELS: Record<FiscalStatus, string> = {
+  PENDENTE: 'Pendente', AUTORIZADA: 'Autorizada', REJEITADA: 'Rejeitada',
+  CANCELADA: 'Cancelada', CONTINGENCIA: 'Contingência', DENEGADA: 'Denegada',
+};
+
+export interface FiscalConfig {
+  enabled: boolean; autoEmitOnSale: boolean;
+  ambiente: 'HOMOLOGACAO' | 'PRODUCAO'; uf: string;
+  razaoSocial: string; nomeFantasia: string; cnpj: string;
+  inscricaoEstadual: string; inscricaoMunicipal: string;
+  endereco: { logradouro: string; numero: string; complemento: string; bairro: string; municipio: string; codigoMunicipio: string; cep: string };
+  regimeTributario: 'SIMPLES_NACIONAL' | 'SIMPLES_EXCESSO' | 'REGIME_NORMAL' | 'MEI';
+  serieNfce: number; proximoNumeroNfce: number; serieNfe: number; proximoNumeroNfe: number;
+  providerName: string; providerBaseUrl: string;
+  contingencyEnabled: boolean; cancelWindowMinutesNfce: number; cancelWindowHoursNfe: number;
+  hasCertificate: boolean; certificateExpiresAt: string | null; certificateSubject: string;
+  hasCsc: boolean; cscId: string; hasProviderToken: boolean;
+}
+
+export interface FiscalDocument {
+  id: string; model: 65 | 55; series: number; number: number;
+  saleId: string; saleNumber: number; cashRegisterId?: string | null;
+  operatorName: string; customerName?: string; customerDocument?: string;
+  total: number; taxTotal?: number; ambiente: string; uf: string;
+  status: FiscalStatus; cStat?: number | null; xMotivo?: string;
+  accessKey?: string | null; protocol?: string | null;
+  qrCodeUrl?: string | null; danfeUrl?: string | null;
+  contingency?: boolean; mock?: boolean; attempts?: number; hasXml?: boolean;
+  createdAt: string; authorizedAt?: string | null;
+  cancelledAt?: string | null; cancelReason?: string | null;
 }
 
 export interface Supplier {

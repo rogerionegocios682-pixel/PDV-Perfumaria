@@ -1,6 +1,7 @@
-import React from 'react';
-import { Printer, X, CheckCircle, Download, Share2, ListPlus } from 'lucide-react';
-import { Sale, StoreSettings } from '../../types';
+import React, { useEffect, useRef, useState } from 'react';
+import { Printer, X, CheckCircle, Download, Share2, ListPlus, FileText } from 'lucide-react';
+import { FiscalConfig, FiscalDocument, FISCAL_STATUS_LABELS, Sale, StoreSettings } from '../../types';
+import { fiscalApi, printDanfe, danfeQrDataUrl, formatChave } from '../../services/fiscal';
 import { db } from '../../services/db';
 import { createSalePdfBlob, downloadSalePdf } from '../../services/pdf';
 import { StoreLogo } from './BrandLogo';
@@ -13,6 +14,40 @@ interface ReceiptModalProps {
 }
 
 export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClose }) => {
+  const [fiscalConfig, setFiscalConfig] = useState<FiscalConfig | null>(null);
+  const [fiscalDoc, setFiscalDoc] = useState<FiscalDocument | null>(null);
+  const [fiscalBusy, setFiscalBusy] = useState(false);
+  const [fiscalError, setFiscalError] = useState('');
+  const [qrUrl, setQrUrl] = useState<string | null>(null);
+  const autoTried = useRef<string>('');
+
+  const emitFiscal = async (target: Sale) => {
+    setFiscalBusy(true); setFiscalError('');
+    try {
+      const res = await fiscalApi.emit(target.id, 65);
+      setFiscalDoc(res.document);
+      setQrUrl(await danfeQrDataUrl(res.document));
+    } catch (err) {
+      setFiscalError(err instanceof Error ? err.message : 'Erro ao emitir NFC-e.');
+    } finally { setFiscalBusy(false); }
+  };
+
+  useEffect(() => {
+    if (!isOpen || !sale) return;
+    setFiscalDoc(null); setFiscalError(''); setQrUrl(null);
+    let cancelled = false;
+    fiscalApi.status().then((status) => {
+      if (cancelled) return;
+      setFiscalConfig(status.config);
+      if (status.config.enabled && status.config.autoEmitOnSale && autoTried.current !== sale.id) {
+        autoTried.current = sale.id;
+        void emitFiscal(sale);
+      }
+    }).catch(() => { /* módulo fiscal indisponível: cupom não fiscal continua */ });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, sale?.id]);
+
   if (!isOpen || !sale) return null;
 
   const settings: StoreSettings = db.getSettings();
@@ -142,6 +177,31 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClos
             <div className="border-b border-dashed border-stone-300 pb-3 text-[11px] space-y-1">
               {sale.amountReceived != null && <div className="flex justify-between"><span>Valor recebido:</span><span className="font-semibold">R$ {sale.amountReceived.toFixed(2)}</span></div>}
               {!!sale.change && <div className="flex justify-between font-bold"><span>Troco:</span><span>R$ {sale.change.toFixed(2)}</span></div>}
+            </div>
+          )}
+
+          {fiscalConfig?.enabled && (
+            <div className="border border-dashed border-stone-300 rounded-xl p-3 space-y-2 print:hidden">
+              <div className="font-bold text-stone-800 flex items-center gap-2"><FileText className="w-4 h-4" /> NFC-e (cupom fiscal)</div>
+              {fiscalDoc ? (
+                <div className="space-y-1">
+                  <div>Status: <strong>{FISCAL_STATUS_LABELS[fiscalDoc.status]}</strong>
+                    {fiscalDoc.mock && <span className="text-orange-700"> (MOCK homologação, sem valor fiscal)</span>}
+                    {fiscalDoc.contingency && <span className="text-orange-700"> — transmitir quando a conexão voltar (menu Fiscal)</span>}
+                  </div>
+                  {fiscalDoc.xMotivo && <div className="text-stone-500">{fiscalDoc.cStat ? `cStat ${fiscalDoc.cStat} — ` : ''}{fiscalDoc.xMotivo}</div>}
+                  {fiscalDoc.accessKey && <div className="break-all">Chave: {formatChave(fiscalDoc.accessKey)}</div>}
+                  {qrUrl && <img src={qrUrl} alt="QR Code NFC-e" className="w-32 h-32 mx-auto" />}
+                  <button onClick={async () => { try { alert(await printDanfe(fiscalDoc, sale, fiscalConfig)); } catch (e: any) { alert(e?.message || 'Falha ao imprimir DANFE.'); } }}
+                    className="px-4 py-2 bg-stone-900 text-white font-bold rounded-xl">Imprimir DANFE NFC-e</button>
+                </div>
+              ) : (
+                <button disabled={fiscalBusy} onClick={() => void emitFiscal(sale)}
+                  className="px-4 py-2 bg-amber-600 disabled:bg-stone-300 text-white font-bold rounded-xl">
+                  {fiscalBusy ? 'Emitindo NFC-e...' : 'Emitir NFC-e desta venda'}
+                </button>
+              )}
+              {fiscalError && <div className="text-rose-700 whitespace-pre-line">{fiscalError}</div>}
             </div>
           )}
 

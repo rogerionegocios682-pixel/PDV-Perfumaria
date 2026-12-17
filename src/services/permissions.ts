@@ -79,6 +79,12 @@ export const PERMISSION_MODULES: PermissionModule[] = [
     { key: 'catalog.approvePayment', label: 'Conferir comprovante e aprovar/recusar pagamento Pix' },
     { key: 'catalog.configure', label: 'Configurar catálogo, link e locais de retirada', critical: true },
   ]},
+  { id: 'fiscal', label: 'FISCAL (NFC-e/NF-e)', permissions: [
+    { key: 'fiscal.emit', label: 'Emitir NFC-e/NF-e no PDV' },
+    { key: 'fiscal.view', label: 'Consultar documentos fiscais e XML' },
+    { key: 'fiscal.cancel', label: 'Cancelar documento fiscal autorizado' },
+    { key: 'fiscal.reprint', label: 'Reimprimir DANFE NFC-e' },
+  ]},
   { id: 'administracao', label: 'ADMINISTRAÇÃO', permissions: [
     { key: 'admin.usersCreate', label: 'Cadastrar usuários', critical: true },
     { key: 'admin.usersEdit', label: 'Editar usuários', critical: true },
@@ -86,7 +92,7 @@ export const PERMISSION_MODULES: PermissionModule[] = [
     { key: 'admin.changeRole', label: 'Alterar perfis', critical: true },
     { key: 'admin.managePermissions', label: 'Gerenciar permissões', critical: true },
     { key: 'admin.companySettings', label: 'Acessar configurações da empresa', critical: true },
-    { key: 'admin.fiscalSettings', label: 'Acessar configurações fiscais', critical: true, prepared: true },
+    { key: 'admin.fiscalSettings', label: 'Acessar configurações fiscais', critical: true },
     { key: 'admin.auditLogs', label: 'Consultar logs de atividades' },
   ]},
 ];
@@ -103,6 +109,7 @@ const SELLER_DEFAULTS = [
   'pdv.access', 'pdv.sell', 'pdv.discount', 'pdv.history', 'pdv.printReceipt',
   'reports.own',
   'catalog.view', 'catalog.share', 'catalog.orders',
+  'fiscal.emit', 'fiscal.view', 'fiscal.reprint',
 ];
 const CASHIER_DEFAULTS = [
   ...SELLER_DEFAULTS,

@@ -242,6 +242,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       settings: ['admin.companySettings', 'admin.fiscalSettings'],
       catalog: ['catalog.view', 'catalog.share', 'catalog.orders'],
       beverage: ['pdv.access', 'stock.view'],
+      fiscal: ['fiscal.view', 'fiscal.emit', 'admin.fiscalSettings'],
     };
     if (mod === 'dashboard' && currentUser.role !== 'SELLER' && currentUser.role !== 'CASHIER') return true;
     const keys = modulePermission[mod];

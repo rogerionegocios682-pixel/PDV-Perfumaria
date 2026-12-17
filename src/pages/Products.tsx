@@ -214,6 +214,21 @@ export const Products: React.FC = () => {
       sizes: isShoe ? Object.keys(stockBySize) : undefined,
       stockBySize: isShoe ? stockBySize : undefined,
       beverage: normalizeBeverage(formData.beverage, Number(formData.currentStock) || 0),
+      fiscal: formData.fiscal ? {
+        ncm: String(formData.fiscal.ncm || '').replace(/\D/g, '').slice(0, 8),
+        cest: String(formData.fiscal.cest || '').replace(/\D/g, '').slice(0, 7) || undefined,
+        cfop: String(formData.fiscal.cfop || '').replace(/\D/g, '').slice(0, 4),
+        csosn: formData.fiscal.csosn || undefined,
+        cstIcms: formData.fiscal.cstIcms || undefined,
+        origem: Number(formData.fiscal.origem ?? 0),
+        unidadeComercial: String(formData.fiscal.unidadeComercial || formData.unit || 'UN').toUpperCase().slice(0, 6),
+        aliquotaIcms: Number(formData.fiscal.aliquotaIcms) || 0,
+        cstPis: formData.fiscal.cstPis || undefined,
+        aliquotaPis: Number(formData.fiscal.aliquotaPis) || 0,
+        cstCofins: formData.fiscal.cstCofins || undefined,
+        aliquotaCofins: Number(formData.fiscal.aliquotaCofins) || 0,
+        informacoesAdicionais: formData.fiscal.informacoesAdicionais?.trim() || undefined,
+      } : undefined,
     };
 
     db.saveProduct(productToSave);
@@ -622,6 +637,37 @@ export const Products: React.FC = () => {
                   <label className="flex items-center gap-2"><input type="checkbox" checked={!!formData.beverage.returnable} onChange={(e)=>setFormData({...formData,beverage:{...formData.beverage!,returnable:e.target.checked}})} /> Vasilhame retornável</label>
                   <p className="col-span-full text-[11px] text-stone-500">Estoque atual é em unidades. Gelado é parte dele; natural = total − gelado. Preço unidade natural é o Preço Venda acima.</p>
                 </div>}
+              </div>
+
+              {/* Tributário do produto — NFC-e/NF-e (validar com o contador) */}
+              <div className="rounded-xl border border-stone-200 bg-stone-50/60 p-3.5 space-y-3">
+                <div className="font-bold text-sm">Fiscal do produto (NFC-e/NF-e)</div>
+                <p className="text-[11px] text-stone-500">Nada é preenchido automaticamente: informe conforme o contador da empresa. Sem estes dados a NFC-e é recusada antes da transmissão.</p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {([['ncm','NCM (8 dígitos)'],['cest','CEST (7, se houver)'],['cfop','CFOP (ex.: 5102)'],['unidadeComercial','Unidade comercial (UN/KG/CX)']] as const).map(([k,label])=>(
+                    <div key={k}><label className="block font-medium mb-1">{label}</label>
+                      <input value={(formData.fiscal as any)?.[k] ?? ''} onChange={(e)=>setFormData({...formData,fiscal:{ncm:'',cfop:'',origem:0,unidadeComercial:formData.unit||'UN',...(formData.fiscal||{}),[k]:e.target.value}})}
+                        className="w-full px-2 py-1.5 border rounded-lg bg-white font-mono" /></div>))}
+                  <div><label className="block font-medium mb-1">CSOSN (Simples/MEI)</label>
+                    <select value={formData.fiscal?.csosn || ''} onChange={(e)=>setFormData({...formData,fiscal:{ncm:'',cfop:'',origem:0,unidadeComercial:formData.unit||'UN',...(formData.fiscal||{}),csosn:e.target.value}})} className="w-full px-2 py-1.5 border rounded-lg bg-white">
+                      <option value="">Selecione</option>
+                      {['101','102','103','201','202','203','300','400','500','900'].map((v)=><option key={v} value={v}>{v}</option>)}
+                    </select></div>
+                  <div><label className="block font-medium mb-1">CST ICMS (Regime Normal)</label>
+                    <select value={formData.fiscal?.cstIcms || ''} onChange={(e)=>setFormData({...formData,fiscal:{ncm:'',cfop:'',origem:0,unidadeComercial:formData.unit||'UN',...(formData.fiscal||{}),cstIcms:e.target.value}})} className="w-full px-2 py-1.5 border rounded-lg bg-white">
+                      <option value="">Selecione</option>
+                      {['00','10','20','30','40','41','50','51','60','70','90'].map((v)=><option key={v} value={v}>{v}</option>)}
+                    </select></div>
+                  <div><label className="block font-medium mb-1">Origem (0-8)</label>
+                    <input type="number" min="0" max="8" value={formData.fiscal?.origem ?? 0} onChange={(e)=>setFormData({...formData,fiscal:{ncm:'',cfop:'',unidadeComercial:formData.unit||'UN',...(formData.fiscal||{}),origem:Number(e.target.value)}})} className="w-full px-2 py-1.5 border rounded-lg bg-white" /></div>
+                  {([['aliquotaIcms','Alíquota ICMS %'],['aliquotaPis','Alíquota PIS %'],['aliquotaCofins','Alíquota COFINS %']] as const).map(([k,label])=>(
+                    <div key={k}><label className="block font-medium mb-1">{label}</label>
+                      <input type="number" min="0" max="100" step="0.01" value={(formData.fiscal as any)?.[k] ?? ''} onChange={(e)=>setFormData({...formData,fiscal:{ncm:'',cfop:'',origem:0,unidadeComercial:formData.unit||'UN',...(formData.fiscal||{}),[k]:Number(e.target.value)}})} className="w-full px-2 py-1.5 border rounded-lg bg-white" /></div>))}
+                  <div><label className="block font-medium mb-1">CST PIS</label>
+                    <input value={formData.fiscal?.cstPis || ''} onChange={(e)=>setFormData({...formData,fiscal:{ncm:'',cfop:'',origem:0,unidadeComercial:formData.unit||'UN',...(formData.fiscal||{}),cstPis:e.target.value}})} className="w-full px-2 py-1.5 border rounded-lg bg-white font-mono" placeholder="Ex.: 49" /></div>
+                  <div><label className="block font-medium mb-1">CST COFINS</label>
+                    <input value={formData.fiscal?.cstCofins || ''} onChange={(e)=>setFormData({...formData,fiscal:{ncm:'',cfop:'',origem:0,unidadeComercial:formData.unit||'UN',...(formData.fiscal||{}),cstCofins:e.target.value}})} className="w-full px-2 py-1.5 border rounded-lg bg-white font-mono" placeholder="Ex.: 49" /></div>
+                </div>
               </div>
 
               {/* Supplier */}

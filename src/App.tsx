@@ -23,6 +23,7 @@ import { MasterPanel } from './pages/MasterPanel';
 import { Catalog } from './pages/Catalog';
 import { Beverage } from './pages/Beverage';
 import { PublicCatalog } from './pages/PublicCatalog';
+import { Fiscal } from './pages/Fiscal';
 
 import { ShieldAlert, ArrowLeft } from 'lucide-react';
 
@@ -101,6 +102,8 @@ const AppContent: React.FC = () => {
         return <Beverage />;
       case 'catalog':
         return <Catalog />;
+      case 'fiscal':
+        return <Fiscal />;
       case 'reports':
         return <Reports />;
       case 'audit':
