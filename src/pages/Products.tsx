@@ -13,9 +13,18 @@ import {
   ExternalLink,
   ChevronDown,
   X,
+  ImagePlus,
+  RefreshCw,
 } from 'lucide-react';
 import { db } from '../services/db';
 import { normalizeBeverage } from '../services/beverage';
+import {
+  PRODUCT_IMAGE_ACCEPT,
+  PRODUCT_IMAGES_TOTAL_MAX_CHARS,
+  isProductImageDataUrl,
+  processProductImageFile,
+  productImagesTotalChars,
+} from '../services/productImage';
 import { Product, ProductCategory, ProductType, Supplier } from '../types';
 
 const CATEGORIES: ProductCategory[] = [
@@ -84,6 +93,8 @@ export const Products: React.FC = () => {
   });
 
   const [formError, setFormError] = useState('');
+  const [imageBusy, setImageBusy] = useState(false);
+  const [imageError, setImageError] = useState('');
   const [sizesText, setSizesText] = useState('');
 
   const refreshList = () => {
@@ -143,11 +154,12 @@ export const Products: React.FC = () => {
       minStock: 5,
       unit: 'UN',
       active: true,
-      imageUrl: 'https://images.unsplash.com/photo-1594035910387-fea47794261f?w=400&auto=format&fit=crop&q=80',
+      imageUrl: '',
       notes: '',
     });
     setSizesText('');
     setFormError('');
+    setImageError('');
     setIsModalOpen(true);
   };
 
@@ -157,7 +169,29 @@ export const Products: React.FC = () => {
     setFormData({ ...product });
     setSizesText(product.stockBySize ? Object.entries(product.stockBySize).map(([sz, q]) => `${sz}:${q}`).join(', ') : '');
     setFormError('');
+    setImageError('');
     setIsModalOpen(true);
+  };
+
+
+  // Upload da foto do produto: otimiza no navegador e guarda no imageUrl.
+  const handleProductImage = async (file: File | undefined) => {
+    if (!file) return;
+    setImageError('');
+    setImageBusy(true);
+    try {
+      const dataUrl = await processProductImageFile(file);
+      const others = products.filter((p) => p.id !== editingProduct?.id);
+      if (productImagesTotalChars(others) + dataUrl.length > PRODUCT_IMAGES_TOTAL_MAX_CHARS) {
+        setImageError('As fotos dos produtos atingiram o limite de armazenamento da loja. Remova fotos de produtos antigos ou use um link de imagem.');
+        return;
+      }
+      setFormData((prev) => ({ ...prev, imageUrl: dataUrl }));
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : 'Não foi possível enviar a foto.');
+    } finally {
+      setImageBusy(false);
+    }
   };
 
   // Save Product
@@ -733,17 +767,64 @@ export const Products: React.FC = () => {
                 </div>
               </div>
 
-              {/* Image URL & Notes */}
+              {/* Foto do produto (upload) & Unidade */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-medium text-stone-700 mb-1">URL da Imagem / Foto</label>
-                  <input
-                    type="url"
-                    placeholder="https://..."
-                    value={formData.imageUrl || ''}
-                    onChange={(e) => setFormData({ ...formData, imageUrl: e.target.value })}
-                    className="w-full px-3 py-2 border border-stone-200/80 rounded-xl focus:outline-none focus:ring-1 focus:ring-amber-500 text-xs"
-                  />
+                  <label className="block font-medium text-stone-700 mb-1">Foto do produto</label>
+                  <div
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => { e.preventDefault(); void handleProductImage(e.dataTransfer.files?.[0]); }}
+                    className="flex items-center gap-3 p-3 border border-dashed border-stone-300 rounded-xl bg-stone-50/60"
+                  >
+                    <div className="w-16 h-16 shrink-0 rounded-xl bg-white border border-stone-200 overflow-hidden flex items-center justify-center">
+                      {formData.imageUrl ? (
+                        <img src={formData.imageUrl} alt="Foto do produto" className="w-full h-full object-cover" />
+                      ) : (
+                        <ImagePlus className="w-6 h-6 text-stone-300" />
+                      )}
+                    </div>
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap gap-1.5">
+                        <label className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] bg-stone-900 hover:bg-stone-800 text-white font-semibold rounded-lg cursor-pointer ${imageBusy ? 'opacity-60 pointer-events-none' : ''}`}>
+                          {formData.imageUrl ? <RefreshCw className="w-3.5 h-3.5" /> : <ImagePlus className="w-3.5 h-3.5" />}
+                          <span>{imageBusy ? 'Enviando...' : formData.imageUrl ? 'Trocar foto' : 'Enviar foto'}</span>
+                          <input
+                            type="file"
+                            accept={PRODUCT_IMAGE_ACCEPT}
+                            className="hidden"
+                            onChange={(e) => { void handleProductImage(e.target.files?.[0]); e.target.value = ''; }}
+                          />
+                        </label>
+                        {formData.imageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => { setFormData({ ...formData, imageUrl: '' }); setImageError(''); }}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] border border-stone-200 bg-white hover:bg-rose-50 hover:text-rose-700 text-stone-600 font-semibold rounded-lg"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Remover</span>
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-stone-500">
+                        JPG, PNG ou WebP até 12 MB — a foto é otimizada automaticamente. No celular, dá para tirar a foto na hora.
+                      </p>
+                      {imageError && <p className="text-[11px] font-medium text-rose-700">{imageError}</p>}
+                    </div>
+                  </div>
+                  <details className="mt-1.5">
+                    <summary className="text-[11px] text-stone-400 cursor-pointer select-none">Usar link de imagem (opcional)</summary>
+                    <input
+                      type="url"
+                      placeholder="https://..."
+                      value={isProductImageDataUrl(formData.imageUrl) ? '' : formData.imageUrl || ''}
+                      onChange={(e) => setFormData({ ...formData, imageUrl: e.target.value })}
+                      className="mt-1.5 w-full px-3 py-2 border border-stone-200/80 rounded-xl focus:outline-none focus:ring-1 focus:ring-amber-500 text-xs"
+                    />
+                    {isProductImageDataUrl(formData.imageUrl) && (
+                      <p className="mt-1 text-[11px] text-stone-500">Foto enviada pelo aparelho. Colar um link substitui a foto.</p>
+                    )}
+                  </details>
                 </div>
                 <div>
                   <label className="block font-medium text-stone-700 mb-1">Unidade &amp; Status</label>
@@ -792,7 +873,8 @@ export const Products: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded-xl shadow-xs transition-colors"
+                  disabled={imageBusy}
+                  className="px-5 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-semibold rounded-xl shadow-xs transition-colors"
                 >
                   Salvar Produto
                 </button>

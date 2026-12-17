@@ -1214,6 +1214,28 @@ function validateStatePermissions(loja, payload, newData) {
       return 'Logomarca inválida ou muito grande. Envie PNG, JPG ou WebP otimizado em Configurações.';
     }
   }
+  // --- Fotos dos produtos: upload embutido (data URL otimizada) ou URL
+  // externa antiga. Limites em sincronia com src/services/productImage.ts:
+  // o estado da loja é um documento único e trafega inteiro (máx. 10 MB),
+  // então cada foto e o total das fotos têm teto. ---
+  let productImagesTotal = 0;
+  for (const p of Array.isArray(newData.products) ? newData.products : []) {
+    const image = p && typeof p === 'object' ? p.imageUrl : undefined;
+    if (image === undefined || image === null || image === '') continue;
+    if (typeof image !== 'string') return 'Foto de produto inválida. Envie a foto pelo cadastro do produto.';
+    if (image.startsWith('data:')) {
+      if (image.length > 90000
+        || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(image)) {
+        return 'Foto de produto inválida ou muito grande. Envie a foto pelo cadastro do produto (ela é otimizada automaticamente).';
+      }
+      productImagesTotal += image.length;
+    } else if (image.length > 2048 || !/^https?:\/\/\S+$/.test(image)) {
+      return 'Endereço de foto de produto inválido. Use o envio de foto ou um link http(s) válido.';
+    }
+  }
+  if (productImagesTotal > 6000000) {
+    return 'As fotos dos produtos atingiram o limite de armazenamento da loja. Remova fotos de produtos antigos ou use links de imagem.';
+  }
   const oldData = loja.data && typeof loja.data === 'object' ? loja.data : null;
   if (!oldData) return null; // primeira gravação da loja (bootstrap)
   const actor = resolveActor(loja, payload);
