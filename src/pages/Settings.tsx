@@ -322,6 +322,17 @@ export const Settings: React.FC = () => {
               </span>
             </div>
 
+            <div>
+              <label className="block font-medium text-stone-700 mb-1">Segmento da loja</label>
+              <select value={settings.segment || 'GERAL'} onChange={(e)=>setSettings({...settings, segment: e.target.value as any})} className="w-full px-3 py-2 bg-stone-50 border border-stone-200 rounded-xl">
+                <option value="GERAL">Loja geral</option><option value="DEPOSITO_BEBIDAS">Depósito de Bebidas</option>
+              </select>
+              <span className="text-[11px] text-stone-400">Ativa caixa/engradado, gelada, vasilhame, entrega e fiado.</span>
+            </div>
+            <div>
+              <label className="block font-medium text-stone-700 mb-1">Taxa de entrega padrão (R$)</label>
+              <input type="number" min="0" step="0.01" value={settings.defaultDeliveryFee || 0} onChange={(e)=>setSettings({...settings, defaultDeliveryFee: Number(e.target.value)})} className="w-full px-3 py-2 bg-stone-50 border border-stone-200 rounded-xl"/>
+            </div>
             <div className="sm:col-span-2 pt-1 space-y-3">
               <label className="flex items-start space-x-3 cursor-pointer p-3.5 bg-stone-50/60 rounded-xl border border-stone-200/80 hover:bg-stone-50 transition-colors">
                 <input

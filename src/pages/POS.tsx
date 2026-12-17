@@ -19,6 +19,7 @@ import {
   Split,
 } from 'lucide-react';
 import { db } from '../services/db';
+import { beveragePrice, coldStock, depositFor, naturalStock, unitsPerCase } from '../services/beverage';
 import { useCash } from '../context/CashContext';
 import { useAuth } from '../context/AuthContext';
 import { Product, SaleItem, PaymentMethod, PaymentSplit, Sale, Seller } from '../types';
@@ -59,7 +60,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
 
   // Search & Barcode
   const [searchQuery, setSearchQuery] = useState('');
-  const [segment, setSegment] = useState<'TODOS' | 'PERFUMARIA' | 'CALCADOS'>('TODOS');
+  const [segment, setSegment] = useState<'TODOS' | 'PERFUMARIA' | 'CALCADOS' | 'BEBIDAS'>('TODOS');
   const [selectedSizes, setSelectedSizes] = useState<Record<string, string>>({});
   const [barcodeInput, setBarcodeInput] = useState('');
   const barcodeInputRef = useRef<HTMLInputElement>(null);
@@ -69,6 +70,14 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
   const [customerName, setCustomerName] = useState('');
   const [customerDocument, setCustomerDocument] = useState('');
   const [globalDiscount, setGlobalDiscount] = useState<number>(0);
+  const settings = db.getSettings();
+  const isBeverageStore = settings.segment === 'DEPOSITO_BEBIDAS';
+  const [bevMode, setBevMode] = useState<'UNIDADE'|'CAIXA'>('UNIDADE');
+  const [bevTemp, setBevTemp] = useState<'NATURAL'|'GELADA'>('NATURAL');
+  const [deliveryType, setDeliveryType] = useState<'RETIRADA'|'ENTREGA'>('RETIRADA');
+  const [deliveryFee, setDeliveryFee] = useState<number>(settings.defaultDeliveryFee || 0);
+  const [deliveryAddress, setDeliveryAddress] = useState('');
+  const [creditDueDate, setCreditDueDate] = useState('');
 
   // Payment State
   const [isCheckoutModalOpen, setIsCheckoutModalOpen] = useState(false);
@@ -90,12 +99,12 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
 
   // Cart Calculations
   const subtotal = useMemo(() => {
-    return cart.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0);
+    return cart.reduce((acc, item) => acc + item.total, 0);
   }, [cart]);
 
   const total = useMemo(() => {
-    return Math.max(0, subtotal - globalDiscount);
-  }, [subtotal, globalDiscount]);
+    return Math.max(0, subtotal - globalDiscount + (deliveryType === 'ENTREGA' ? deliveryFee : 0));
+  }, [subtotal, globalDiscount, deliveryType, deliveryFee]);
 
   const selectedSeller = useMemo(() => {
     return sellers.find((s) => s.id === selectedSellerId);
@@ -111,7 +120,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
     const q = searchQuery.trim().toLowerCase();
     return products
       .filter((p) => p.active)
-      .filter((p) => segment === 'TODOS' || (segment === 'CALCADOS' ? p.category === 'Calçados' : p.category !== 'Calçados'))
+      .filter((p) => segment === 'TODOS' || (segment === 'CALCADOS' ? p.category === 'Calçados' : segment === 'BEBIDAS' ? !!p.beverage?.enabled : segment === 'PERFUMARIA' ? p.category !== 'Calçados' && !p.beverage?.enabled : true))
       .filter(
         (p) =>
           !q ||
@@ -138,7 +147,10 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
       setTimeout(() => setErrorMessage(''), 3000);
       return;
     }
-    const sizeStock = size ? product.stockBySize?.[size] ?? product.currentStock : product.currentStock;
+    const bev = product.beverage?.enabled;
+    const stockUnitsEach = bev && bevMode === 'CAIXA' ? unitsPerCase(product) : 1;
+    const availUnits = bev ? (bevTemp === 'GELADA' ? coldStock(product) : naturalStock(product)) : product.currentStock;
+    const sizeStock = size ? product.stockBySize?.[size] ?? product.currentStock : Math.floor(availUnits / stockUnitsEach);
     if (sizeStock <= 0) {
       setErrorMessage(`Tamanho ${size} de "${product.name}" está sem estoque!`);
       setTimeout(() => setErrorMessage(''), 3000);
@@ -151,7 +163,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
     }
 
     setCart((prev) => {
-      const existing = prev.find((item) => item.productId === product.id && item.size === size);
+      const existing = prev.find((item) => item.productId === product.id && item.size === size && item.beverageMode === (bev ? bevMode : undefined) && item.temperature === (bev ? bevTemp : undefined));
       if (existing) {
         if (existing.quantity + 1 > sizeStock) {
           setErrorMessage(`Estoque máximo atingido para "${product.name}"${size ? ` tam. ${size}` : ''} (${sizeStock} un).`);
@@ -159,27 +171,19 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
           return prev;
         }
         return prev.map((item) =>
-          item.productId === product.id && item.size === size
-            ? {
-                ...item,
-                quantity: item.quantity + 1,
-                total: (item.quantity + 1) * item.unitPrice - item.discount,
-              }
+          item.productId === product.id && item.size === size && item.beverageMode === (bev ? bevMode : undefined) && item.temperature === (bev ? bevTemp : undefined)
+            ? (() => { const q=item.quantity+1; const su=q*stockUnitsEach; const dep=bev?depositFor(product,su,item.returnedEmpties||0):{amount:0,returnedUnits:0,chargedUnits:0};
+                return {...item, quantity:q, stockUnits:su, depositAmount:dep.amount, depositChargedUnits:dep.chargedUnits, total:q*item.unitPrice+dep.amount-item.discount}; })()
             : item
         );
       } else {
+        const price = bev ? beveragePrice(product, bevMode, bevTemp) : product.salePrice;
+        const dep = bev ? depositFor(product, stockUnitsEach, 0) : { amount: 0, chargedUnits: 0 };
         const newItem: SaleItem = {
-          productId: product.id,
-          productName: product.name,
-          code: product.code,
-          unitPrice: product.salePrice,
-          costPrice: product.costPrice,
-          quantity: 1,
-          discount: 0,
-          total: product.salePrice,
-          size,
-          color: product.color,
-          model: product.model,
+          productId: product.id, productName: product.name, code: product.code,
+          unitPrice: price, costPrice: product.costPrice, quantity: 1, discount: 0,
+          total: price + dep.amount, size, color: product.color, model: product.model,
+          ...(bev ? { beverageMode: bevMode, temperature: bevTemp, unitsPerCase: unitsPerCase(product), stockUnits: stockUnitsEach, returnedEmpties: 0, depositChargedUnits: dep.chargedUnits, depositAmount: dep.amount } : {}),
         };
         return [...prev, newItem];
       }
@@ -203,25 +207,22 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
   };
 
   // Update Cart Quantity
-  const updateQuantity = (productId: string, delta: number, size?: string) => {
+  const updateQuantity = (productId: string, delta: number, size?: string, mode?: string, temp?: string) => {
     const prod = products.find((p) => p.id === productId);
     setCart((prev) =>
       prev
         .map((item) => {
-          if (item.productId === productId && item.size === size) {
+          if (item.productId === productId && item.size === size && (item.beverageMode||'') === (mode||'') && (item.temperature||'') === (temp||'')) {
             const newQty = item.quantity + delta;
             if (newQty <= 0) return null;
-            const limit = size ? prod?.stockBySize?.[size] ?? prod?.currentStock ?? 0 : prod?.currentStock ?? 0;
+            const each = item.beverageMode==='CAIXA' ? (item.unitsPerCase||1) : 1; const avail = prod?.beverage?.enabled ? (item.temperature==='GELADA'?coldStock(prod):naturalStock(prod)) : prod?.currentStock ?? 0; const limit = size ? prod?.stockBySize?.[size] ?? prod?.currentStock ?? 0 : Math.floor(avail/each);
             if (prod && newQty > limit) {
               setErrorMessage(`Estoque máximo disponível: ${limit} unidades.`);
               setTimeout(() => setErrorMessage(''), 3000);
               return item;
             }
-            return {
-              ...item,
-              quantity: newQty,
-              total: newQty * item.unitPrice - item.discount,
-            };
+            const su = newQty * each; const dep = prod?.beverage?.enabled ? depositFor(prod, su, item.returnedEmpties||0) : {amount:0,chargedUnits:0,returnedUnits:0};
+            return { ...item, quantity: newQty, stockUnits: su, depositAmount: dep.amount, depositChargedUnits: dep.chargedUnits, returnedEmpties: dep.returnedUnits, total: newQty * item.unitPrice + dep.amount - item.discount };
           }
           return item;
         })
@@ -229,8 +230,8 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
     );
   };
 
-  const removeFromCart = (productId: string, size?: string) => {
-    setCart((prev) => prev.filter((item) => !(item.productId === productId && item.size === size)));
+  const removeFromCart = (productId: string, size?: string, mode?: string, temp?: string) => {
+    setCart((prev) => prev.filter((item) => !(item.productId === productId && item.size === size && (item.beverageMode||'')===(mode||'') && (item.temperature||'')===(temp||''))));
   };
 
   // Open Checkout
@@ -300,6 +301,8 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
       sellerName: selectedSeller?.name || undefined,
       amountReceived: received,
       change: received != null ? Math.round((received - cashPortion) * 100) / 100 : undefined,
+      delivery: deliveryType === 'ENTREGA' ? { type: 'ENTREGA', fee: deliveryFee, address: deliveryAddress, status: 'PENDENTE' } : { type: 'RETIRADA', fee: 0, status: 'ENTREGUE' },
+      creditDueDate: creditDueDate || undefined,
     });
 
     if (!res.success || !res.sale) {
@@ -446,7 +449,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
           </div>
 
           <div className="flex gap-2">
-            {([['TODOS', 'Tudo'], ['PERFUMARIA', 'Perfumaria'], ['CALCADOS', 'Calçados']] as const).map(([value, label]) => (
+            {([['TODOS', 'Tudo'], ['PERFUMARIA', 'Perfumaria'], ['CALCADOS', 'Calçados'], ['BEBIDAS', 'Bebidas']] as const).map(([value, label]) => (
               <button key={value} onClick={() => setSegment(value)}
                 className={`rounded-full px-4 py-2 text-sm font-semibold border ${segment === value ? 'bg-[#8a4b2a] text-white border-[#8a4b2a]' : 'bg-white text-stone-700 border-stone-300'}`}>
                 {label}
@@ -454,6 +457,10 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
             ))}
           </div>
 
+          {(isBeverageStore || products.some(p=>p.beverage?.enabled)) && <div className="flex flex-wrap gap-2 bg-amber-50 border border-amber-200 rounded-xl p-2">
+            {(['UNIDADE','CAIXA'] as const).map(m=><button key={m} onClick={()=>setBevMode(m)} className={`px-3 py-1.5 rounded-full text-xs font-bold ${bevMode===m?'bg-amber-600 text-white':'bg-white'}`}>{m==='CAIXA'?'Caixa/engradado':'Unidade'}</button>)}
+            {(['NATURAL','GELADA'] as const).map(t=><button key={t} onClick={()=>setBevTemp(t)} className={`px-3 py-1.5 rounded-full text-xs font-bold ${bevTemp===t?'bg-sky-600 text-white':'bg-white'}`}>{t==='GELADA'?'Gelada':'Natural'}</button>)}
+          </div>}
           {/* Products Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[600px] overflow-y-auto pr-1">
             {filteredProducts.map((p) => {
@@ -509,7 +516,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                     <div>
                       <div className="font-bold text-stone-900 text-sm font-mono">R$ {p.salePrice.toFixed(2)}</div>
                       <div className={`text-[10px] ${p.currentStock <= p.minStock ? 'text-rose-600 font-semibold' : 'text-stone-400'}`}>
-                        {inStock ? `${p.currentStock} ${p.unit}` : 'Esgotado'}
+                        {inStock ? (p.beverage?.enabled ? `${coldStock(p)} gelada · ${naturalStock(p)} natural` : `${p.currentStock} ${p.unit}`) : 'Esgotado'}
                       </div>
                     </div>
                     <button
@@ -559,27 +566,28 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
             ) : (
               cart.map((item) => (
                 <div
-                  key={`${item.productId}-${item.size || ''}`}
+                  key={`${item.productId}-${item.size || ''}-${item.beverageMode||''}-${item.temperature||''}`}
                   className="p-2.5 rounded-xl border border-stone-150 bg-stone-50/30 flex items-center justify-between gap-2"
                 >
                   <div className="flex-1 min-w-0">
                     <div className="font-medium text-stone-800 text-xs truncate">{item.productName}{item.size ? ` · tam. ${item.size}` : ''}{item.color ? ` · ${item.color}` : ''}</div>
                     <div className="text-[11px] text-stone-500 font-mono">
-                      R$ {item.unitPrice.toFixed(2)} un
+                      R$ {item.unitPrice.toFixed(2)} {item.beverageMode==='CAIXA'?`caixa (${item.unitsPerCase} un)`:item.beverageMode?'un':''} {item.temperature||''}{item.depositAmount?` · caução R$ ${item.depositAmount.toFixed(2)}`:''}
                     </div>
                   </div>
 
+                  {item.beverageMode && <label className="text-[10px] text-stone-500">Vazios trocados<input type="number" min="0" value={item.returnedEmpties||0} onChange={(e)=>{const q=Math.max(0,Number(e.target.value)); const prod=products.find(p=>p.id===item.productId); if(!prod) return; const dep=depositFor(prod,item.stockUnits||item.quantity,q); setCart(prev=>prev.map(x=>x===item?{...x,returnedEmpties:dep.returnedUnits,depositAmount:dep.amount,depositChargedUnits:dep.chargedUnits,total:x.quantity*x.unitPrice+dep.amount-x.discount}:x));}} className="w-14 ml-1 px-1 py-0.5 border rounded"/></label>}
                   {/* Quantity controls */}
                   <div className="flex items-center space-x-1.5 bg-white border border-stone-200 rounded-lg p-0.5 shrink-0">
                     <button
-                      onClick={() => updateQuantity(item.productId, -1, item.size)}
+                      onClick={() => updateQuantity(item.productId, -1, item.size, item.beverageMode, item.temperature)}
                       className="p-1 hover:bg-stone-100 rounded text-stone-600"
                     >
                       <Minus className="w-3 h-3" />
                     </button>
                     <span className="font-semibold text-xs px-1 font-mono">{item.quantity}</span>
                     <button
-                      onClick={() => updateQuantity(item.productId, 1, item.size)}
+                      onClick={() => updateQuantity(item.productId, 1, item.size, item.beverageMode, item.temperature)}
                       className="p-1 hover:bg-stone-100 rounded text-stone-600"
                     >
                       <Plus className="w-3 h-3" />
@@ -592,7 +600,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                       R$ {item.total.toFixed(2)}
                     </div>
                     <button
-                      onClick={() => removeFromCart(item.productId, item.size)}
+                      onClick={() => removeFromCart(item.productId, item.size, item.beverageMode, item.temperature)}
                       className="text-stone-300 hover:text-rose-500 p-0.5 transition-colors"
                       title="Remover item"
                     >
@@ -635,6 +643,12 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
               </div>
             )}
 
+            {(isBeverageStore || cart.some(i=>i.beverageMode)) && <div className="grid grid-cols-2 gap-2 text-xs">
+              <select value={deliveryType} onChange={(e)=>setDeliveryType(e.target.value as any)} className="px-2 py-1.5 bg-white border rounded-lg"><option value="RETIRADA">Retirada</option><option value="ENTREGA">Entrega</option></select>
+              <input type="number" min="0" step="0.01" disabled={deliveryType!=='ENTREGA'} value={deliveryFee} onChange={(e)=>setDeliveryFee(Number(e.target.value))} placeholder="Taxa entrega" className="px-2 py-1.5 bg-white border rounded-lg"/>
+              {deliveryType==='ENTREGA' && <input value={deliveryAddress} onChange={(e)=>setDeliveryAddress(e.target.value)} placeholder="Endereço de entrega" className="col-span-2 px-2 py-1.5 bg-white border rounded-lg"/>}
+              <label className="col-span-2 flex items-center gap-2">Vencimento fiado (se pagar no fiado)<input type="date" value={creditDueDate} onChange={(e)=>setCreditDueDate(e.target.value)} className="px-2 py-1 bg-white border rounded-lg"/></label>
+            </div>}
             {/* Discount Input */}
             <div className="flex items-center justify-between text-xs text-stone-600 pt-0.5">
               <span className="flex items-center space-x-1">
@@ -741,6 +755,7 @@ export const POS: React.FC<POSProps> = ({ onNavigate }) => {
                         <option value="PIX">⚡ PIX</option>
                         <option value="DEBITO">💳 Cartão Débito</option>
                         <option value="CREDITO">💳 Cartão Crédito</option>
+                        <option value="FIADO">📒 Fiado</option>
                         <option value="OUTROS">🎁 Outros</option>
                       </select>
 

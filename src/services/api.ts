@@ -126,6 +126,7 @@ export interface PublicCatalogProduct {
   imageUrl?: string;
   available: boolean;
   sizes: { size: string; available: boolean }[];
+  beverage?: { unitsPerCase:number; casePrice:number; coldUnitPrice:number; coldCasePrice:number; returnable:boolean; depositValue:number; coldAvailable:boolean; naturalAvailable:boolean };
 }
 
 export interface PublicReceiptInput {
@@ -139,6 +140,7 @@ export interface PublicCatalog {
   store: { name: string; logoDataUrl?: string; phone?: string; whatsapp?: string };
   /** Pix cadastrado pela empresa; null = Pix indisponível no catálogo. */
   pix: { key: string; beneficiary: string; bank?: string; city?: string } | null;
+  segment?: string; defaultDeliveryFee?: number;
   pickupLocations: { id: string; name: string; address: string; neighborhood?: string; city?: string; reference?: string }[];
   products: PublicCatalogProduct[];
 }
@@ -152,7 +154,8 @@ export interface PublicOrderInput {
   clientOrderKey: string;
   paymentOption: 'PIX' | 'PRESENCIAL';
   receipt?: PublicReceiptInput;
-  items: { productId: string; quantity: number; size?: string }[];
+  fulfillment?: 'RETIRADA'|'ENTREGA'; deliveryAddress?: string;
+  items: { productId: string; quantity: number; size?: string; beverageMode?: string; temperature?: string }[];
 }
 
 export interface PublicOrderConfirmation {

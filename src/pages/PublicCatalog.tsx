@@ -49,7 +49,7 @@ const FINANCIAL_LABEL: Record<string, string> = {
   REEMBOLSO: 'Reembolso',
 };
 
-interface CartLine { productId: string; size?: string; quantity: number }
+interface CartLine { productId: string; size?: string; quantity: number; beverageMode?: 'UNIDADE'|'CAIXA'; temperature?: 'NATURAL'|'GELADA' }
 
 export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
   const [data, setData] = useState<PublicCatalogData | null>(null);
@@ -64,6 +64,8 @@ export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
   const [notes, setNotes] = useState('');
   const [pickupId, setPickupId] = useState('');
   const [pickupReference, setPickupReference] = useState('');
+  const [bevMode,setBevMode]=useState<'UNIDADE'|'CAIXA'>('UNIDADE'); const [bevTemp,setBevTemp]=useState<'NATURAL'|'GELADA'>('NATURAL');
+  const [fulfillment,setFulfillment]=useState<'RETIRADA'|'ENTREGA'>('RETIRADA'); const [deliveryAddress,setDeliveryAddress]=useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
   const [confirmation, setConfirmation] = useState<PublicOrderConfirmation | null>(null);
@@ -90,7 +92,11 @@ export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
 
   const productById = useMemo(() => new Map((data?.products || []).map((p) => [p.id, p])), [data]);
   const cartCount = cart.reduce((acc, l) => acc + l.quantity, 0);
-  const cartTotal = cart.reduce((acc, l) => acc + (productById.get(l.productId)?.price || 0) * l.quantity, 0);
+  const linePrice = (l: CartLine) => { const p=productById.get(l.productId); if(!p) return 0; if(!p.beverage) return p.price*l.quantity;
+    const unit=l.beverageMode==='CAIXA'?(l.temperature==='GELADA'?p.beverage.coldCasePrice:p.beverage.casePrice):(l.temperature==='GELADA'?p.beverage.coldUnitPrice:p.price);
+    const units=l.quantity*(l.beverageMode==='CAIXA'?p.beverage.unitsPerCase:1);
+    return unit*l.quantity+(p.beverage.returnable?units*p.beverage.depositValue:0); };
+  const cartTotal = cart.reduce((acc,l)=>acc+linePrice(l),0) + (fulfillment==='ENTREGA'?(data?.defaultDeliveryFee||0):0);
   const pixPayload = data?.pix && cartTotal > 0 ? buildPixPayload(data.pix, cartTotal) : '';
 
   useEffect(() => {
@@ -131,9 +137,9 @@ export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
     const size = product.sizes.length ? sizeChoice[productId] : undefined;
     if (product.sizes.length && !size) { alert('Escolha a numeração antes de adicionar.'); return; }
     setCart((prev) => {
-      const found = prev.find((l) => l.productId === productId && l.size === size);
+      const found = prev.find((l) => l.productId === productId && l.size === size && l.beverageMode === (product.beverage?bevMode:undefined) && l.temperature === (product.beverage?bevTemp:undefined));
       if (found) return prev.map((l) => (l === found ? { ...l, quantity: Math.min(99, l.quantity + 1) } : l));
-      return [...prev, { productId, size, quantity: 1 }];
+      return [...prev, { productId, size, quantity: 1, ...(product.beverage?{beverageMode:bevMode,temperature:bevTemp}:{}) }];
     });
   };
   const changeQty = (line: CartLine, delta: number) => {
@@ -159,7 +165,8 @@ export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
         clientOrderKey,
         paymentOption,
         ...(paymentOption === 'PIX' && receipt ? { receipt } : {}),
-        items: cart.map((l) => ({ productId: l.productId, quantity: l.quantity, size: l.size })),
+        fulfillment, deliveryAddress: fulfillment==='ENTREGA'?deliveryAddress:undefined,
+        items: cart.map((l) => ({ productId: l.productId, quantity: l.quantity, size: l.size, beverageMode:l.beverageMode, temperature:l.temperature })),
       });
       setConfirmation(res.order);
       setCart([]);
@@ -267,7 +274,7 @@ export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
                 <div key={idx} className="flex items-center gap-3 text-sm">
                   <div className="flex-1 min-w-0">
                     <p className="font-semibold text-stone-900 truncate">{p.name}{line.size ? ` · nº ${line.size}` : ''}</p>
-                    <p className="text-stone-500">{money(p.price)} un.</p>
+                    <p className="text-stone-500">{line.beverageMode==='CAIXA'?'Caixa':line.beverageMode?'Unidade':''} {line.temperature||''} {p.beverage?.returnable?'· com caução':''}</p>
                   </div>
                   <div className="flex items-center gap-1">
                     <button className="p-1.5 rounded-lg border border-stone-200" onClick={() => changeQty(line, -1)} aria-label="Diminuir"><Minus className="w-3.5 h-3.5" /></button>
@@ -275,7 +282,7 @@ export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
                     <button className="p-1.5 rounded-lg border border-stone-200" onClick={() => changeQty(line, 1)} aria-label="Aumentar"><Plus className="w-3.5 h-3.5" /></button>
                     <button className="p-1.5 text-rose-600" onClick={() => setCart((prev) => prev.filter((l) => l !== line))} aria-label="Remover"><Trash2 className="w-4 h-4" /></button>
                   </div>
-                  <span className="w-20 text-right font-semibold">{money(p.price * line.quantity)}</span>
+                  <span className="w-20 text-right font-semibold">{money(linePrice(line))}</span>
                 </div>
               );
             })}
@@ -332,6 +339,12 @@ export const PublicCatalog: React.FC<{ token: string }> = ({ token }) => {
           </div>
           <div className="space-y-2">
             <label className="block text-xs font-bold text-stone-600">LOJA DE RETIRADA</label>
+            {data.products.some(p=>p.beverage) && <div className="flex flex-wrap gap-2">
+              {(['UNIDADE','CAIXA'] as const).map(m=><button key={m} onClick={()=>setBevMode(m)} className={`px-3 py-1.5 rounded-full text-xs font-bold border ${bevMode===m?'bg-amber-600 text-white':'bg-white'}`}>{m==='CAIXA'?'Caixa/engradado':'Unidade'}</button>)}
+              {(['NATURAL','GELADA'] as const).map(t=><button key={t} onClick={()=>setBevTemp(t)} className={`px-3 py-1.5 rounded-full text-xs font-bold border ${bevTemp===t?'bg-sky-600 text-white':'bg-white'}`}>{t}</button>)}
+              <select value={fulfillment} onChange={(e)=>setFulfillment(e.target.value as any)} className="px-2 py-1.5 border rounded-full text-xs"><option value="RETIRADA">Retirada</option><option value="ENTREGA">Entrega (+{money(data.defaultDeliveryFee||0)})</option></select>
+              {fulfillment==='ENTREGA' && <input value={deliveryAddress} onChange={(e)=>setDeliveryAddress(e.target.value)} placeholder="Endereço de entrega" className="w-full px-3 py-2 border rounded-xl text-sm"/>}
+            </div>}
             {data.pickupLocations.map((loc) => (
               <label key={loc.id} className={`block border rounded-2xl p-3 cursor-pointer text-sm ${pickupId === loc.id ? 'border-amber-600 bg-amber-50' : 'border-stone-200 bg-white'}`}>
                 <span className="flex items-start gap-2">

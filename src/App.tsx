@@ -21,6 +21,7 @@ import { Settings } from './pages/Settings';
 import { Login } from './pages/Login';
 import { MasterPanel } from './pages/MasterPanel';
 import { Catalog } from './pages/Catalog';
+import { Beverage } from './pages/Beverage';
 import { PublicCatalog } from './pages/PublicCatalog';
 
 import { ShieldAlert, ArrowLeft } from 'lucide-react';
@@ -96,6 +97,8 @@ const AppContent: React.FC = () => {
         return <Suppliers />;
       case 'cash':
         return <Cash />;
+      case 'beverage':
+        return <Beverage />;
       case 'catalog':
         return <Catalog />;
       case 'reports':

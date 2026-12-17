@@ -1,5 +1,6 @@
 import { api, ApiError } from './api';
 import { summarizeClosing } from './closingSummary';
+import { coldStock, depositFor, itemStockUnits, naturalStock } from './beverage';
 import {
   PERMISSION_LABELS, PermissionSubject, effectivePermission, legacySellerToOverrides,
   sanitizeOverrides, validateDiscount,
@@ -1805,6 +1806,8 @@ class DatabaseService {
     pickupLocationName?: string;
     /** Pix do catálogo aprovado com caixa fechado: venda pendente de conciliação. */
     allowNoCashRegister?: boolean;
+    delivery?: Sale['delivery'];
+    creditDueDate?: string;
   }): { success: boolean; sale?: Sale; error?: string } {
     if (!this.hasCurrentPermission('pdv.sell')) {
       return { success: false, error: 'Você não tem permissão para realizar vendas.' };
@@ -1835,6 +1838,8 @@ class DatabaseService {
       };
     }
 
+    const fiadoAmount = params.payments.filter((p) => p.method === 'FIADO').reduce((a, p) => a + p.amount, 0);
+    if (fiadoAmount > 0 && !params.customerName?.trim()) return { success: false, error: 'Venda no fiado exige o nome do cliente.' };
     // Verify stock availability
     const products = this.getProducts();
     const settings = this.getSettings();
@@ -1844,11 +1849,15 @@ class DatabaseService {
       if (!prod) {
         return { success: false, error: `Produto "${item.productName}" não encontrado.` };
       }
-      if (prod.currentStock < item.quantity && !settings.allowNegativeStock) {
-        return {
-          success: false,
-          error: `Estoque insuficiente para "${prod.name}". Solicitado: ${item.quantity}, Disponível: ${prod.currentStock}.`,
-        };
+      const stockUnits = itemStockUnits(item);
+      if (prod.currentStock < stockUnits && !settings.allowNegativeStock) {
+        return { success: false, error: `Estoque insuficiente para "${prod.name}". Solicitado: ${stockUnits} un, Disponível: ${prod.currentStock} un.` };
+      }
+      if (prod.beverage?.enabled && item.temperature === 'GELADA' && coldStock(prod) < stockUnits && !settings.allowNegativeStock) {
+        return { success: false, error: `Estoque gelado insuficiente para "${prod.name}". Solicitado: ${stockUnits} un, Gelado: ${coldStock(prod)} un, Natural: ${naturalStock(prod)} un.` };
+      }
+      if (prod.beverage?.enabled && item.temperature === 'NATURAL' && naturalStock(prod) < stockUnits && !settings.allowNegativeStock) {
+        return { success: false, error: `Estoque natural insuficiente para "${prod.name}". Solicitado: ${stockUnits} un, Natural: ${naturalStock(prod)} un, Gelado: ${coldStock(prod)} un.` };
       }
       if (prod.category === 'Calçados' && prod.stockBySize) {
         if (!item.size) return { success: false, error: `Escolha a numeração de "${prod.name}".` };
@@ -1869,7 +1878,16 @@ class DatabaseService {
       const prodIndex = products.findIndex((p) => p.id === item.productId);
       const prod = products[prodIndex];
       const prevStock = prod.currentStock;
-      prod.currentStock = prevStock - item.quantity;
+      const stockUnits = itemStockUnits(item);
+      prod.currentStock = prevStock - stockUnits;
+      if (prod.beverage?.enabled) {
+        const dep = depositFor(prod, stockUnits, item.returnedEmpties || 0);
+        item.stockUnits = stockUnits; item.returnedEmpties = dep.returnedUnits;
+        item.depositChargedUnits = dep.chargedUnits; item.depositAmount = dep.amount;
+        prod.beverage = { ...prod.beverage,
+          coldStockUnits: item.temperature === 'GELADA' ? Math.max(0, coldStock(prod) - stockUnits) : Math.min(prod.currentStock, coldStock(prod)),
+          emptyBottles: Math.max(0, (prod.beverage.emptyBottles || 0) + dep.returnedUnits) };
+      }
       if (item.size && prod.stockBySize) {
         prod.stockBySize = { ...prod.stockBySize, [item.size]: Math.max(0, (prod.stockBySize[item.size] || 0) - item.quantity) };
       }
@@ -1881,9 +1899,9 @@ class DatabaseService {
         productName: prod.name,
         movementType: 'SAIDA_VENDA',
         previousStock: prevStock,
-        quantity: -item.quantity,
+        quantity: -stockUnits,
         newStock: prod.currentStock,
-        reason: `Venda PDV #${nextSaleNum}`,
+        reason: `Venda PDV #${nextSaleNum}${item.beverageMode ? ` (${item.quantity} ${item.beverageMode === 'CAIXA' ? 'caixa(s)' : 'un'} ${item.temperature || ''} = ${stockUnits} un)` : ''}`,
         userId: currentUser.id,
         userName: currentUser.name,
         referenceId: saleId,
@@ -1938,6 +1956,9 @@ class DatabaseService {
       storeId: 'loja_principal',
       customerName: params.customerName?.trim() || undefined,
       customerDocument: params.customerDocument?.trim() || undefined,
+      delivery: params.delivery,
+      credit: fiadoAmount > 0 ? { customerName: params.customerName!.trim(), dueDate: params.creditDueDate, amount: Math.round(fiadoAmount*100)/100, paidAmount: 0, status: 'ABERTO' } : undefined,
+      depositTotal: Math.round(params.items.reduce((a,i)=>a+(i.depositAmount||0),0)*100)/100 || undefined,
       items: params.items,
       subtotal: params.subtotal,
       discountTotal: params.discountTotal,
@@ -1961,7 +1982,7 @@ class DatabaseService {
     // Register cash movements for each payment (sem caixa aberto, a venda
     // Pix do catálogo fica pendente de conciliação, sem movimento retroativo)
     for (const p of params.payments) {
-      if (!activeRegister) break;
+      if (!activeRegister || p.method === 'FIADO') continue;
       this.recordCashMovement({
         cashRegisterId: activeRegister.id,
         type: 'VENDA',
@@ -2011,7 +2032,11 @@ class DatabaseService {
       if (prodIndex >= 0) {
         const prod = products[prodIndex];
         const prevStock = prod.currentStock;
-        prod.currentStock = prevStock + item.quantity;
+        const stockUnits = itemStockUnits(item);
+        prod.currentStock = prevStock + stockUnits;
+        if (prod.beverage?.enabled) prod.beverage = { ...prod.beverage,
+          coldStockUnits: item.temperature === 'GELADA' ? Math.min(prod.currentStock, coldStock(prod) + stockUnits) : coldStock(prod),
+          emptyBottles: Math.max(0, (prod.beverage.emptyBottles || 0) - (item.returnedEmpties || 0)) };
         if (item.size && prod.stockBySize) {
           prod.stockBySize = { ...prod.stockBySize, [item.size]: (prod.stockBySize[item.size] || 0) + item.quantity };
         }
@@ -2023,7 +2048,7 @@ class DatabaseService {
           productName: prod.name,
           movementType: 'CANCELAMENTO_VENDA',
           previousStock: prevStock,
-          quantity: item.quantity,
+          quantity: stockUnits,
           newStock: prod.currentStock,
           reason: `Estorno de venda #${sale.saleNumber} (${reason})`,
           userId: currentUser.id,
@@ -2167,6 +2192,37 @@ class DatabaseService {
   }
 
   /** Ativa/desativa o catálogo e gera o token do link (só Administrador). */
+  public returnEmpties(productId: string, quantity: number, refundPerUnit?: number): { success: boolean; error?: string; refund?: number } {
+    if (!this.hasCurrentPermission('pdv.sell')) return { success: false, error: 'Sem permissão para registrar devolução de vasilhame.' };
+    const products = this.getProducts(); const prod = products.find((p) => p.id === productId);
+    if (!prod?.beverage?.returnable) return { success: false, error: 'Produto não é retornável.' };
+    const qty = Math.max(0, Math.floor(quantity)); if (!qty) return { success: false, error: 'Informe a quantidade de vazios.' };
+    prod.beverage = { ...prod.beverage, emptyBottles: (prod.beverage.emptyBottles || 0) + qty };
+    this.set(STORAGE_KEYS.PRODUCTS, products);
+    const refund = Math.round(qty * (refundPerUnit ?? prod.beverage.depositValue) * 100) / 100;
+    this.addAuditLog('VASILHAME_DEVOLVIDO', 'Depósito de Bebidas', productId, `${qty} vazio(s) de ${prod.name} devolvido(s); caução a devolver R$ ${refund.toFixed(2)}.`);
+    return { success: true, refund };
+  }
+  public receiveCreditPayment(saleId: string, amount: number, method: 'DINHEIRO'|'PIX'|'DEBITO'|'CREDITO'): { success: boolean; error?: string } {
+    if (!this.hasCurrentPermission('pdv.sell')) return { success: false, error: 'Sem permissão para receber fiado.' };
+    const sales = this.getSales(); const sale = sales.find((x) => x.id === saleId);
+    if (!sale?.credit || sale.status === 'CANCELADA') return { success: false, error: 'Fiado não encontrado.' };
+    const pay = Math.min(sale.credit.amount - sale.credit.paidAmount, Math.max(0, amount));
+    if (pay <= 0) return { success: false, error: 'Valor inválido ou fiado já pago.' };
+    const reg = this.getActiveCashRegister(); if (!reg) return { success: false, error: 'Abra o caixa para receber o fiado.' };
+    sale.credit.paidAmount = Math.round((sale.credit.paidAmount + pay) * 100) / 100;
+    sale.credit.status = sale.credit.paidAmount >= sale.credit.amount ? 'PAGO' : 'PARCIAL';
+    this.set(STORAGE_KEYS.SALES, sales);
+    this.recordCashMovement({ cashRegisterId: reg.id, type: 'OUTRA_ENTRADA', direction: 'IN', amount: pay, paymentMethod: method, reason: `Recebimento fiado venda #${sale.saleNumber} (${sale.credit.customerName})`, referenceId: sale.id });
+    this.addAuditLog('FIADO_RECEBIDO', 'Depósito de Bebidas', sale.id, `R$ ${pay.toFixed(2)} recebido de ${sale.credit.customerName}; saldo R$ ${(sale.credit.amount-sale.credit.paidAmount).toFixed(2)}.`);
+    return { success: true };
+  }
+  public updateDeliveryStatus(saleId: string, status: 'PENDENTE'|'SAIU'|'ENTREGUE'): { success: boolean; error?: string } {
+    const sales = this.getSales(); const sale = sales.find((x) => x.id === saleId);
+    if (!sale?.delivery) return { success: false, error: 'Entrega não encontrada.' };
+    sale.delivery.status = status; this.set(STORAGE_KEYS.SALES, sales); return { success: true };
+  }
+
   public setCatalogEnabled(enabled: boolean): { success: boolean; error?: string; catalog?: CatalogConfig } {
     if (!this.hasCurrentPermission('catalog.configure')) {
       return { success: false, error: 'Só o administrador configura o Catálogo Digital.' };
@@ -2291,6 +2347,7 @@ class DatabaseService {
         total: item.total,
         size: item.size,
         color: item.color,
+        beverageMode: item.beverageMode, temperature: item.temperature, unitsPerCase: item.unitsPerCase, stockUnits: item.stockUnits, depositAmount: item.depositAmount,
       };
     });
     const received = paymentMethod === 'DINHEIRO' ? (amountReceived ?? order.total) : order.total;
@@ -2311,6 +2368,7 @@ class DatabaseService {
       origin: 'CATALOGO_DIGITAL',
       pickupLocationId: order.pickupLocationId,
       pickupLocationName: order.pickupLocationName,
+      delivery: order.fulfillment === 'ENTREGA' ? { type: 'ENTREGA', fee: order.deliveryFee || 0, address: order.deliveryAddress, phone: order.customerPhone, status: 'PENDENTE' } : undefined,
     });
     if (!result.success || !result.sale) return { success: false, error: result.error };
 
@@ -2377,6 +2435,7 @@ class DatabaseService {
         total: item.total,
         size: item.size,
         color: item.color,
+        beverageMode: item.beverageMode, temperature: item.temperature, unitsPerCase: item.unitsPerCase, stockUnits: item.stockUnits, depositAmount: item.depositAmount,
       };
     });
   }

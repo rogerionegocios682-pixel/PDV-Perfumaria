@@ -1279,7 +1279,13 @@ function validateStatePermissions(loja, payload, newData) {
     for (const item of Array.isArray(sale.items) ? sale.items : []) {
       const prod = oldProducts.get(item.productId);
       const orderItem = catalogOrder?.items?.find((i) => i.productId === item.productId && (i.size || '') === (item.size || ''));
-      const expectedPrice = orderItem ? Number(orderItem.unitPrice) : (prod ? Number(prod.salePrice) : null);
+      let expectedPrice = orderItem ? Number(orderItem.unitPrice) : (prod ? Number(prod.salePrice) : null);
+      if (!orderItem && prod?.beverage?.enabled && item.beverageMode) {
+        const b=prod.beverage, upc=Math.max(1,Math.floor(b.unitsPerCase||1));
+        expectedPrice = item.beverageMode==='CAIXA'
+          ? Number(item.temperature==='GELADA' ? (b.coldCasePrice ?? b.casePrice ?? prod.salePrice*upc) : (b.casePrice ?? prod.salePrice*upc))
+          : Number(item.temperature==='GELADA' ? (b.coldUnitPrice ?? prod.salePrice) : prod.salePrice);
+      }
       if (expectedPrice !== null && Math.abs(Number(item.unitPrice) - expectedPrice) > 0.009 && !can('pdv.changePrice')) {
         return deny('alterar preços durante a venda');
       }
@@ -1302,7 +1308,12 @@ function validateStatePermissions(loja, payload, newData) {
         && after.reconciliationStatus === 'CONCILIADA'
         && !!after.cashRegisterId
         && stable(stripConciliation(before)) === stable(stripConciliation(after));
-      if (!isConciliation || !can('catalog.approvePayment')) {
+      const stripCreditDelivery = (sale) => { const c={...sale}; delete c.credit; delete c.delivery; return c; };
+      const isCreditOrDelivery = stable(stripCreditDelivery(before)) === stable(stripCreditDelivery(after))
+        && (stable(before.credit||null)!==stable(after.credit||null) || stable(before.delivery||null)!==stable(after.delivery||null));
+      if (isCreditOrDelivery && can('pdv.sell')) {
+        // só recebimento de fiado / status de entrega
+      } else if (!isConciliation || !can('catalog.approvePayment')) {
         return deny('alterar vendas já registradas');
       }
     }
@@ -1342,7 +1353,7 @@ function validateStatePermissions(loja, payload, newData) {
   if (prodDiff.added.length && !can('stock.create')) return deny('cadastrar produtos');
   if (prodDiff.removed.length && !can('stock.delete')) return deny('excluir produtos');
   for (const { before, after } of prodDiff.changed) {
-    const stripStock = (p) => { const c = { ...p }; delete c.currentStock; delete c.stockBySize; return c; };
+    const stripStock = (p) => { const c = { ...p, beverage: p.beverage ? { ...p.beverage } : p.beverage }; delete c.currentStock; delete c.stockBySize; if (c.beverage) { delete c.beverage.coldStockUnits; delete c.beverage.emptyBottles; } return c; };
     if (stable(stripStock(before)) !== stable(stripStock(after))) {
       if (before.active !== false && after.active === false && stable({ ...stripStock(before), active: false }) === stable(stripStock(after))) {
         if (!can('stock.delete')) return deny('excluir produtos');
@@ -1573,6 +1584,15 @@ function publicCatalogProducts(loja) {
         ...(typeof p.imageUrl === 'string' && /^https?:\/\//.test(p.imageUrl) ? { imageUrl: p.imageUrl } : {}),
         available: allowNegative || Number(p.currentStock) > 0,
         sizes,
+        ...(p.beverage?.enabled ? { beverage: {
+          unitsPerCase: Math.max(1, Math.floor(p.beverage.unitsPerCase || 1)),
+          casePrice: Number(p.beverage.casePrice || p.salePrice * Math.max(1, Math.floor(p.beverage.unitsPerCase || 1))),
+          coldUnitPrice: Number(p.beverage.coldUnitPrice || p.salePrice),
+          coldCasePrice: Number(p.beverage.coldCasePrice || p.beverage.casePrice || p.salePrice * Math.max(1, Math.floor(p.beverage.unitsPerCase || 1))),
+          returnable: !!p.beverage.returnable, depositValue: Number(p.beverage.depositValue || 0),
+          coldAvailable: allowNegative || Number(p.beverage.coldStockUnits || 0) > 0,
+          naturalAvailable: allowNegative || Number(p.currentStock) > Number(p.beverage.coldStockUnits || 0),
+        }, segment: 'DEPOSITO_BEBIDAS' } : {}),
       };
     });
 }
@@ -1678,6 +1698,8 @@ async function handlePublicCatalog(req, res, token) {
       whatsapp: settings.whatsapp || '',
     },
     pickupLocations: catalogPickupLocations(loja),
+    segment: settings.segment || 'GERAL',
+    defaultDeliveryFee: Number(settings.defaultDeliveryFee || 0),
     pix: catalogPixConfig(loja),
     products: publicCatalogProducts(loja),
   });
@@ -1708,6 +1730,9 @@ async function handlePublicCatalogOrder(req, res, token, body) {
   const locations = catalogPickupLocations(loja);
   const location = locations.find((l) => l.id === String(body?.pickupLocationId || ''));
   if (!location) return sendJson(res, 400, { error: 'Escolha uma loja de retirada válida.' });
+  const fulfillment = body?.fulfillment === 'ENTREGA' ? 'ENTREGA' : 'RETIRADA';
+  const deliveryAddress = String(body?.deliveryAddress || '').trim().slice(0, 240);
+  if (fulfillment === 'ENTREGA' && deliveryAddress.length < 8) return sendJson(res, 400, { error: 'Informe o endereço de entrega.' });
   const paymentOption = body?.paymentOption === 'PIX' ? 'PIX' : 'PRESENCIAL';
   const pixConfig = catalogPixConfig(loja);
   if (paymentOption === 'PIX' && !pixConfig) {
@@ -1745,13 +1770,16 @@ async function handlePublicCatalogOrder(req, res, token, body) {
     if (!productId || !Number.isFinite(quantity) || quantity < 1 || quantity > 99) {
       return sendJson(res, 400, { error: 'Quantidade inválida em um dos itens.' });
     }
-    const key = `${productId}|${size || ''}`;
+    const beverageMode = raw?.beverageMode === 'CAIXA' ? 'CAIXA' : 'UNIDADE';
+    const temperature = raw?.temperature === 'GELADA' ? 'GELADA' : 'NATURAL';
+    const key = `${productId}|${size || ''}|${beverageMode}|${temperature}`;
     const prev = merged.get(key);
-    merged.set(key, { productId, size, quantity: (prev?.quantity || 0) + quantity });
+    merged.set(key, { productId, size, beverageMode, temperature, quantity: (prev?.quantity || 0) + quantity });
   }
   const items = [];
   let total = 0;
-  for (const { productId, size, quantity } of merged.values()) {
+  let depositTotal = 0;
+  for (const { productId, size, quantity, beverageMode, temperature } of merged.values()) {
     const prod = products.get(productId);
     if (!prod || prod.active === false || !(Number(prod.salePrice) > 0)) {
       return sendJson(res, 400, { error: 'Um dos produtos não está mais disponível no catálogo. Atualize a página e tente de novo.' });
@@ -1764,19 +1792,36 @@ async function handlePublicCatalogOrder(req, res, token, body) {
         return sendJson(res, 400, { error: `Sem estoque suficiente do tamanho ${size} de "${prod.name}".` });
       }
     }
-    if (!allowNegative && Number(prod.currentStock) < quantity) {
+    const bev = prod.beverage?.enabled ? prod.beverage : null;
+    const unitsPerCase = bev ? Math.max(1, Math.floor(bev.unitsPerCase || 1)) : 1;
+    const stockUnits = bev && beverageMode === 'CAIXA' ? quantity * unitsPerCase : quantity;
+    if (!allowNegative && Number(prod.currentStock) < stockUnits) {
       return sendJson(res, 400, { error: `Sem estoque suficiente de "${prod.name}".` });
     }
-    const unitPrice = Math.round(Number(prod.salePrice) * 100) / 100;
-    const lineTotal = Math.round(unitPrice * quantity * 100) / 100;
+    if (bev && !allowNegative) {
+      const cold = Math.min(Number(prod.currentStock)||0, Math.max(0, Number(bev.coldStockUnits)||0));
+      const avail = temperature === 'GELADA' ? cold : Math.max(0, (Number(prod.currentStock)||0) - cold);
+      if (avail < stockUnits) return sendJson(res, 400, { error: `Sem estoque ${temperature === 'GELADA' ? 'gelado' : 'natural'} suficiente de "${prod.name}".` });
+    }
+    let unitPrice = Number(prod.salePrice);
+    if (bev) unitPrice = beverageMode === 'CAIXA'
+      ? Number(temperature === 'GELADA' ? (bev.coldCasePrice ?? bev.casePrice ?? prod.salePrice*unitsPerCase) : (bev.casePrice ?? prod.salePrice*unitsPerCase))
+      : Number(temperature === 'GELADA' ? (bev.coldUnitPrice ?? prod.salePrice) : prod.salePrice);
+    unitPrice = Math.round(unitPrice * 100) / 100;
+    const depositAmount = bev?.returnable ? Math.round(stockUnits * Number(bev.depositValue || 0) * 100) / 100 : 0;
+    depositTotal = Math.round((depositTotal + depositAmount) * 100) / 100;
+    const lineTotal = Math.round((unitPrice * quantity + depositAmount) * 100) / 100;
     total = Math.round((total + lineTotal) * 100) / 100;
     items.push({
       productId: prod.id, productName: String(prod.name), code: prod.code || '',
       category: String(prod.category || ''), ...(size ? { size } : {}),
       ...(prod.color ? { color: String(prod.color) } : {}),
       unitPrice, quantity, total: lineTotal,
+      ...(bev ? { beverageMode, temperature, unitsPerCase, stockUnits, depositAmount } : {}),
     });
   }
+  const deliveryFee = fulfillment === 'ENTREGA' ? Math.round(Number(data.settings?.defaultDeliveryFee || 0) * 100) / 100 : 0;
+  total = Math.round((total + deliveryFee) * 100) / 100;
   const accessToken = crypto.randomBytes(24).toString('hex');
   const seq = Number(data.catalog.nextOrderNumber) > 0 ? Number(data.catalog.nextOrderNumber) : data.catalog.orders.length + 1;
   data.catalog.nextOrderNumber = seq + 1;
@@ -1789,7 +1834,7 @@ async function handlePublicCatalogOrder(req, res, token, body) {
     pickupLocationName: location.name,
     pickupAddress: [location.address, location.neighborhood, location.city].filter(Boolean).join(' - '),
     ...(pickupReference ? { pickupReference } : {}),
-    items, total,
+    items, total, fulfillment, ...(fulfillment==='ENTREGA' ? { deliveryAddress, deliveryFee } : {}), ...(depositTotal ? { depositTotal } : {}),
     status: 'AGUARDANDO_CONFIRMACAO',
     paymentStatus: 'PENDENTE',
     paymentOption,
