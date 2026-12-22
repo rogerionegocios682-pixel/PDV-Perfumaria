@@ -302,6 +302,29 @@ async function getPgPool() {
   return pgPoolPromise;
 }
 
+// Trava de segurança (alerta Supabase 22/12/2026): a tabela de estado guarda
+// tudo (lojas, usuários, vendas, segredos fiscais cifrados) e NÃO pode ficar
+// acessível pela API pública do Supabase (anon/authenticated). O PDV só acessa
+// pela API na Vercel, por conexão direta Postgres como dono da tabela — esse
+// acesso continua com RLS ligado. Sem FORCE e sem políticas permissivas,
+// quem é barrado é só o acesso de fora. Idempotente: roda a cada subida.
+function buildRlsLockdownSql(table) {
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(table)) throw new Error('Nome de tabela inválido.');
+  return `
+    ALTER TABLE public.${table} ENABLE ROW LEVEL SECURITY;
+    REVOKE ALL ON TABLE public.${table} FROM PUBLIC;
+    DO $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        EXECUTE 'REVOKE ALL ON TABLE public.${table} FROM anon';
+      END IF;
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+        EXECUTE 'REVOKE ALL ON TABLE public.${table} FROM authenticated';
+      END IF;
+    END $$;
+  `;
+}
+
 async function ensureStateTable() {
   if (!tableReadyPromise) {
     tableReadyPromise = (async () => {
@@ -314,6 +337,7 @@ async function ensureStateTable() {
            updated_at timestamptz NOT NULL DEFAULT now()
          )`
       );
+      await pool.query(buildRlsLockdownSql(resolveStateTable()));
     })().catch((err) => {
       tableReadyPromise = null;
       throw wrapDatabaseError(err);
@@ -2366,4 +2390,5 @@ export const __test__ = {
   getSupabaseDatabaseUrls,
   buildPixPayload,
   validateReceiptInput,
+  buildRlsLockdownSql,
 };
